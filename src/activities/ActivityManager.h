@@ -118,7 +118,7 @@ class ActivityManager {
   // Home is in front and has painted a frame of its own (not one left from the screen before).
   bool isForegroundHomeShown() const;
   uint32_t visit() const { return screenVisit; }
-  bool remoteTurn(bool forward, bool chapter);
+  bool remoteTurn(bool forward, bool chapter, bool allowOverlayInput = true);
   // A remote button mapped to the reader menu (true) or to a new clipping (false).
   bool remoteShortcut(bool readerMenu);
   bool handleForcedRefresh();
