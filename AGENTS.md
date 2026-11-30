@@ -51,15 +51,22 @@ Repository-local skills live under `.agents/skills/`. Their descriptions identif
 
 A PR is a long-term maintenance commitment. Working code is not enough: prefer the simplest design that meets the real requirement, fits `SCOPE.md`, and can be understood and maintained by its human owner.
 
-Fully autonomous end-to-end agents are forbidden. Review subagents inspect code,
-diffs, history, and recorded checks only. The main agent owns verification:
-reviewers may not write files (including temporary diagnostics), run tests/builds,
-commit, publish, deploy, or flash.
+Fully autonomous end-to-end agents are forbidden. In the
+[dangerhuss fork workflow](.agents/rules/git-workflow.md#dangerhuss-fork-workflow),
+implementation edits, including review fixes, are made by assigned
+implementation subagents in the isolated task worktree. The main agent assigns
+implementation, reviews the resulting diff, and owns verification and any
+authorized Git operations. Use only GPT-6.2 Astra or GPT-6.2 Sol for implementation
+and review subagents on this fork. Review subagents inspect code, diffs, history,
+and recorded checks only. They may not write files (including temporary
+diagnostics), run tests or builds, commit, publish, deploy, or flash.
 
 The human must write PR descriptions; agents may give concise factual notes and test
 results, never ready-to-paste PR prose. Creating/amending local commits requires
 explicit human approval. Push only on an explicit human instruction to push;
-edit/commit approval does not authorize it. Never open or close a PR.
+edit/commit approval does not authorize it. The human handles PRs by default.
+For this fork, an agent may open or merge a PR only when the human explicitly
+authorizes that action for the PR.
 
 Repository-facing prose: use plain English for non-native readers and standard
 technical terms when clearest. Code comments must be short and useful after merge; follow the
