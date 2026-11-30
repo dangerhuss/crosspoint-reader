@@ -2217,26 +2217,23 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     ~FullToneScope() { display.setOverlayFullTone(false); }
   } fullToneScope;
   display.setOverlayFullTone(pageHasImages);
-  const bool pageHasImagesNeedingDecode = pageHasImages && page->hasImagesNeedingDecode();
   const bool manualRefreshPending = forcedRefreshPending;
   forcedRefreshPending = false;
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing;
-  const bool needsAnyGrayscale = needsTextGrayscale || pageHasImages;
   const bool absoluteImageGrayscale =
       pageHasImages && !gpio.deviceIsX3() &&
       (display.getController() == HalDisplay::Controller::UC8279 || BoardConfig::isPicco()) &&
       renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
   const auto grayscale = renderer.grayscaleCapabilities(absoluteImageGrayscale ? HalDisplay::GrayscaleMode::Absolute
                                                                                : HalDisplay::GrayscaleMode::Overlay);
+  const bool needsAnyGrayscale = (needsTextGrayscale || pageHasImages) && grayscale.supported();
   const bool tiledGrayscale = needsAnyGrayscale && grayscale.stripUploads;
-  // Paper Mono only (no other panel combines): defer the B/W base activation so
-  // the gray planes join it in a single waveform. Displaying the base
-  // separately makes the gray pass re-drive the whole text body — a visible
-  // flash on every AA page. The EEGO A4 combines image pages too: its driver
-  // then shows base and grays itself instead of repainting a displayed base.
-  const bool combinedGrayscaleBase = tiledGrayscale && (!pageHasImages || BoardConfig::isEegoA4()) &&
-                                     grayscale.base == HalDisplay::GrayscaleBase::Combined;
+  // The base can be deferred with complete-plane uploads too. Image overlays
+  // still use their separate base, except on the EEGO A4.
+  const bool combinedOverlayBase = needsAnyGrayscale && !absoluteImageGrayscale &&
+                                   (!pageHasImages || BoardConfig::isEegoA4()) &&
+                                   grayscale.base == HalDisplay::GrayscaleBase::Combined;
   const bool overlapRefresh = tiledGrayscale && grayscale.asyncBase && !pageHasImages;
   auto renderGrayscalePass = [&]() {
     // A4 gray planes replace the full page, including its clipping highlights.
@@ -2250,7 +2247,9 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     if (absoluteImageGrayscale || BoardConfig::isEegoA4()) renderStatusBar();
   };
 
-  if (pageHasImagesNeedingDecode) {
+  // Wait for the decoded page when a grayscale pass will follow. A B/W
+  // placeholder would activate the panel once more before the finished page.
+  if (pageHasImages && !needsAnyGrayscale && page->hasImagesNeedingDecode()) {
     page->renderWithImagePlaceholders(renderer, fontId, orientedMarginLeft, orientedMarginTop);
     renderStatusBar();
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
@@ -2265,23 +2264,24 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 
   if (absoluteImageGrayscale) {
     const auto baseMode = cleanImageBasePending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
-    if (!renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, baseMode)) {
+    if (!renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, baseMode, needsTextGrayscale)) {
       LOG_ERR("ERS", "Could not start absolute image page; displaying B/W");
       ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
       return;
     }
     LOG_DBG("ERS", "Image page: absolute grayscale waveform");
     pagesUntilFullRefresh = 1;
-  } else if (pageHasImages && !combinedGrayscaleBase) {
+  } else if (pageHasImages && !combinedOverlayBase) {
     // Image pages use one base refresh before the grayscale pass. FAST leaves
     // the panel receptive to the gray waveform; pending cleanup still honors
     // the scheduled/manual HALF refresh.
     renderer.displayBuffer(cleanImageBasePending ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
     pagesUntilFullRefresh = 1;
-  } else if (combinedGrayscaleBase) {
-    // Stash the base without activating; displayGrayBuffer() below commits
-    // base + grays as one waveform.
-    ReaderUtils::displayBaseWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  } else if (combinedOverlayBase) {
+    if (!ReaderUtils::beginCombinedGrayscaleWithRefreshCycle(renderer, pagesUntilFullRefresh)) {
+      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+      return;
+    }
   } else if (needsAnyGrayscale) {
     if (pagesUntilFullRefresh <= 1) {
       // A cleanup refresh settles X3 correctly only when its grayscale
@@ -2299,6 +2299,16 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
   }
   const auto tDisplay = millis();
+
+  const auto fallBackToBw = [&] {
+    if (absoluteImageGrayscale) {
+      renderer.setRenderMode(GfxRenderer::BW);
+      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+    } else if (combinedOverlayBase || overlapRefresh) {
+      // Finalize a deferred B/W page or reseed the baseline after async B/W.
+      renderer.cleanupGrayscaleWithFrameBuffer();
+    }
+  };
 
   if (tiledGrayscale) {
     constexpr int STRIP_ROWS = 80;
@@ -2399,20 +2409,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
       renderer.waitRefreshComplete();
       if (!scratch) {
         LOG_ERR("ERS", "OOM: grayscale strip scratch (%d bytes); skipping AA this page", gwBytes * STRIP_ROWS);
-        if (overlapRefresh || combinedGrayscaleBase) {
-          // The BW refresh ran the shadow-free async path, so controller RAM's
-          // differential baseline was never rebuilt. Even with AA skipped it must
-          // be re-synced from the intact BW framebuffer, or the next differential
-          // update diffs against stale contents. On the combined-base path the
-          // base activation is still deferred; this cleanup commits it so the
-          // page reaches the panel even without its grays.
-          renderer.cleanupGrayscaleWithFrameBuffer();
-        }
-        if (absoluteImageGrayscale) {
-          // The absolute base may not have shown the page; cancel it and show B/W.
-          renderer.setRenderMode(GfxRenderer::BW);
-          ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
-        }
+        fallBackToBw();
       } else {
         renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
         for (int y = 0; y < gh; y += STRIP_ROWS) {
@@ -2455,10 +2452,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     if (needsAnyGrayscale) {
       if (!renderer.storeBwBuffer()) {
         LOG_ERR("ERS", "Failed to store BW buffer for grayscale render; skipping grayscale this page");
-        if (absoluteImageGrayscale) {
-          renderer.setRenderMode(GfxRenderer::BW);
-          ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
-        }
+        fallBackToBw();
         return;
       }
       const auto tBwStore = millis();
