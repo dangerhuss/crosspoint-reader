@@ -207,6 +207,33 @@ After rebuilding the system configuration, reconnect the device or reload udev r
 pio run --target upload
 ```
 
+### Four-reader development builds
+
+On macOS or Linux, use Python 3.9+, Git, tar, rsync and the pioarduino executable from your build environment. Initialize the pinned FreeInk SDK submodule first. Use an idle PlatformIO core directory that already has the project's platform and tool packages.
+
+```bash
+commit=$(git rev-parse HEAD)
+bundle="$HOME/crosspoint-fleet/bundles/$commit"
+python3 scripts/fleet_build.py --commit "$commit" \
+  --core "$PLATFORMIO_SEED" --pio "$PIO_EXECUTABLE" \
+  --cache "$HOME/crosspoint-fleet/build-cache" --output "$bundle"
+```
+
+The builder exports the selected commit and its pinned SDK, including when your checkout contains other edits. It builds `default` (X3), `x4pro`, `x4c` and `picco` concurrently and divides the host's compile slots among them. Use `--jobs` to override the total budget. Reuse the same cache with the same PlatformIO seed and executable for incremental builds, and choose a new output directory for each bundle. Start a new cache when updating the seed or executable, even if their paths stay the same. The cache retains a separate project, tool state and `build.log` for each board. The bundle is created after all four images pass board, partition and embedded version validation and contains the commit and artifact SHA-256 digests.
+
+### Fleet USB app updates
+
+Use Python 3.10+ with `esptool==5.5.0` and `pyserial`. Supply the known MAC address for each enrolled reader you want to update.
+
+```bash
+"$ESPTOOL_PYTHON" scripts/fleet_deploy.py --commit "$commit" --bundle "$bundle" \
+  --logs "$HOME/crosspoint-fleet/logs/$commit" \
+  --device "x3=$X3_MAC" --device "x4pro=$X4_PRO_MAC" \
+  --device "x4c=$X4_CLASSIC_MAC" --device "picco=$PICCO_MAC"
+```
+
+Connected readers update concurrently. The deployer validates each reader's ROM identity, the installed partition table and the active app slot before writing. It verifies the application against the bundle by reading the flash checksum, then resets the reader. Use `--verify-only` to perform the checks and reset without writing. The logs directory also retains deployment receipts. If an update is interrupted, rerun with the same bundle, MAC addresses and logs directory. Unavailable readers are reported separately. Check that each reader returns to the running app before relying on it.
+
 ### Contributor pre-PR checks
 
 ```bash
