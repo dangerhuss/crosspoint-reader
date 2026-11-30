@@ -36,6 +36,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstring>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -673,6 +674,19 @@ void setupDisplayAndFonts(bool seamless = false) {
   LOG_DBG("MAIN", "Fonts setup");
 }
 
+#if defined(CROSSPOINT_WAIT_FOR_USB_SERIAL) && LOG_SERIAL_HAS_TX_TIMEOUT && \
+    (FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_PICCO)
+#define CRUSTY_USB_READER_CONTROL 1
+#endif
+
+static bool usbControlHostConnected() {
+#if CRUSTY_USB_READER_CONTROL
+  return logSerial.isPlugged();
+#else
+  return false;
+#endif
+}
+
 void setup() {
   BoardConfig::holdPowerRails();
 
@@ -841,8 +855,10 @@ void setup() {
       // the device in a USB-replug boot loop (or sleep right after a flash).
       break;
 #else
-      Storage.prepareForDeepSleep();
-      powerManager.startDeepSleep(gpio);
+      if (!usbControlHostConnected()) {
+        Storage.prepareForDeepSleep();
+        powerManager.startDeepSleep(gpio);
+      }
       break;
 #endif
     case HalGPIO::WakeupReason::AfterFlash:
@@ -974,6 +990,143 @@ void setup() {
   allowSleepAt = millis() + (isSilentReboot ? 0 : 2000);
 }
 
+#if CRUSTY_USB_READER_CONTROL
+static void printUsbReaderSettings(std::string_view request) {
+  logSerial.printf("USB_READER:%.*s SETTINGS %u %u %u\n", static_cast<int>(request.size()), request.data(),
+                   static_cast<unsigned>(SETTINGS.orientation), static_cast<unsigned>(SETTINGS.sleepScreen),
+                   static_cast<unsigned>(SETTINGS.quickResumeSleepScreen));
+}
+
+static bool handleUsbReaderCommand(std::string_view command) {
+  constexpr std::string_view prefix = "CMD:READER:";
+  constexpr size_t requestSize = 8;
+  if (!command.starts_with(prefix)) return false;
+  command.remove_prefix(prefix.size());
+  if (command.size() <= requestSize || command[requestSize] != ' ') return false;
+
+  const auto request = command.substr(0, requestSize);
+  if (request.find_first_not_of("0123456789abcdef") != std::string_view::npos) return false;
+  const auto reply = [request](const char* message) {
+    logSerial.printf("USB_READER:%.*s %s\n", static_cast<int>(request.size()), request.data(), message);
+  };
+  command.remove_prefix(requestSize + 1);
+  if (command == "GET") {
+    printUsbReaderSettings(request);
+    return true;
+  }
+
+  constexpr std::string_view setPrefix = "SET ";
+  if (command.starts_with(setPrefix)) {
+    const auto values = command.substr(setPrefix.size());
+    if (values.size() != 5 || values[1] != ':' || values[3] != ':' || values[0] < '0' ||
+        values[0] >= '0' + CrossPointSettings::ORIENTATION_COUNT || values[2] < '0' ||
+        values[2] >= '0' + CrossPointSettings::SLEEP_SCREEN_MODE_COUNT || values[4] < '0' ||
+        values[4] >= '0' + CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN_COUNT) {
+      reply("ERROR invalid settings");
+      return false;
+    }
+
+    {
+      RenderLock lock;
+      const auto oldOrientation = SETTINGS.orientation;
+      const auto oldSleepScreen = SETTINGS.sleepScreen;
+      const auto oldQuickResume = SETTINGS.quickResumeSleepScreen;
+      SETTINGS.orientation = values[0] - '0';
+      SETTINGS.sleepScreen = values[2] - '0';
+      SETTINGS.quickResumeSleepScreen = values[4] - '0';
+      if (!SETTINGS.saveToFile()) {
+        SETTINGS.orientation = oldOrientation;
+        SETTINGS.sleepScreen = oldSleepScreen;
+        SETTINGS.quickResumeSleepScreen = oldQuickResume;
+        reply("ERROR settings save failed");
+        return false;
+      }
+    }
+    printUsbReaderSettings(request);
+    return true;
+  }
+
+  if (command == "RESUME") {
+    if (!activityManager.isForegroundReader()) {
+      if (!activityManager.isForegroundHomeShown()) {
+        reply("ERROR reader or Home must be visible");
+        return false;
+      }
+      const auto& books = RECENT_BOOKS.getBooks();
+      const auto recent =
+          std::find_if(books.begin(), books.end(), [](const auto& book) { return !RecentBooksStore::isMissing(book); });
+      if (recent == books.end()) {
+        reply("ERROR no recent book");
+        return false;
+      }
+      activityManager.goToReader(recent->path);
+      if (activityManager.isForegroundHomeShown()) {
+        reply("ERROR could not open recent book");
+        return false;
+      }
+    }
+    reply("OK resume requested");
+    return true;
+  }
+
+  const bool forward = command == "NEXT";
+  if (!forward && command != "PREVIOUS") return false;
+  if (!activityManager.remoteTurn(forward, false, false)) {
+    reply("ERROR reader busy, closed, or at book boundary");
+    return false;
+  }
+  reply(forward ? "OK next" : "OK previous");
+  return true;
+}
+#endif
+
+static bool pollSerialCommands() {
+  static char line[48];
+  static size_t used = 0;
+  static bool overflow = false;
+  static unsigned long lastByteAt = 0;
+  if (used != 0 && millis() - lastByteAt >= 1000) {
+    used = 0;
+    overflow = false;
+  }
+  for (size_t remaining = sizeof(line); remaining > 0 && logSerial.available() > 0; --remaining) {
+    const int byte = logSerial.read();
+    if (byte == '\n') {
+      const bool complete = !overflow;
+      const auto length = used > 0 && line[used - 1] == '\r' ? used - 1 : used;
+      const std::string_view command(line, length);
+      used = 0;
+      overflow = false;
+      if (!complete) return false;
+      if (command.starts_with("CMD:")) {
+        auto name = command.substr(4);
+        const auto first = name.find_first_not_of(" \t");
+        if (first != std::string_view::npos &&
+            name.substr(first, name.find_last_not_of(" \t") - first + 1) == "SCREENSHOT") {
+          const uint32_t bufferSize = display.getBufferSize();
+          logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
+          logSerial.write(display.getFrameBuffer(), bufferSize);
+          logSerial.printf("SCREENSHOT_END\n");
+          return false;
+        }
+      }
+#if CRUSTY_USB_READER_CONTROL
+      return handleUsbReaderCommand(command);
+#else
+      return false;
+#endif
+    }
+    if (byte < 0) return false;
+    lastByteAt = millis();
+    if (used < sizeof(line)) {
+      line[used++] = static_cast<char>(byte);
+    } else {
+      overflow = true;
+    }
+  }
+  return false;
+}
+
 void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
@@ -1043,32 +1196,20 @@ void loop() {
     lastMemPrint = millis();
   }
 
-  // Handle incoming serial commands,
-  // nb: we use logSerial from logging to avoid deprecation warnings
-  if (logSerial.available() > 0) {
-    String line = logSerial.readStringUntil('\n');
-    if (line.startsWith("CMD:")) {
-      String cmd = line.substring(4);
-      cmd.trim();
-      if (cmd == "SCREENSHOT") {
-        const uint32_t bufferSize = display.getBufferSize();
-        logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
-        uint8_t* buf = display.getFrameBuffer();
-        logSerial.write(buf, bufferSize);
-        logSerial.printf("SCREENSHOT_END\n");
-      }
-    }
-  }
+  const bool usbActed = pollSerialCommands();
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
   const bool userInput = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() ||
-                         halTiltSensor.hadActivity() || remoteActed;
+                         halTiltSensor.hadActivity() || remoteActed || usbActed;
   if (userInput) lastInputTime = millis();
   idleDisplayWhileAwake();
   if (userInput || activityManager.preventAutoSleep()) {
     lastActivityTime = millis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
+  } else if (usbControlHostConnected()) {
+    // A transient missed USB frame should not send a tethered reader to sleep.
+    lastActivityTime = millis();
   }
 
   static bool screenshotButtonsReleased = true;

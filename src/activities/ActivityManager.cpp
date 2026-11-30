@@ -456,11 +456,13 @@ bool ActivityManager::remoteShortcut(const bool readerMenu) {
   return reader->remoteShortcut(readerMenu);
 }
 
-bool ActivityManager::remoteTurn(const bool forward, const bool chapter) {
-  if (!isRemoteReaderContext() || mappedInput.hasRemoteClick()) return false;
+bool ActivityManager::remoteTurn(const bool forward, const bool chapter, const bool allowOverlayInput) {
+  if (!isRemoteReaderContext() || mappedInput.hasRemoteClick() || (!allowOverlayInput && requestedUpdate.load())) {
+    return false;
+  }
   auto* reader = isForegroundReader() ? static_cast<ReaderActivity*>(currentActivity.get()) : nullptr;
   if (!reader || reader->inputOverPage()) {
-    return !chapter && remoteClick(forward ? RemoteButton::Next : RemoteButton::Previous);
+    return allowOverlayInput && !chapter && remoteClick(forward ? RemoteButton::Next : RemoteButton::Previous);
   }
   if (!remoteTurnAccepted(reader->pageRendered.load(std::memory_order_acquire), RenderLock::peek(),
                           reader->inputOverPage())) {
