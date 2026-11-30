@@ -9,7 +9,7 @@
 namespace glyphBitmap {
 
 // Framebuffer plane a glyph is painted into.
-enum class Plane : uint8_t { BW, GrayLSB, GrayMSB };
+enum class Plane : uint8_t { BW, GrayLSB, GrayMSB, AbsoluteLSB, AbsoluteMSB };
 
 // Position of glyph pixel (0, 0) plus the step for one move along the glyph's
 // x and y axes, all in one coordinate space. The axes must describe an
@@ -69,45 +69,52 @@ __attribute__((always_inline)) inline void clipToRect(const Frame& frame, int le
   }
 }
 
-// Keep pixel writes inline when decoding a group of four pixels.
-__attribute__((always_inline)) inline void paint(uint8_t* buffer, int destination, uint8_t ink, uint8_t levels,
-                                                 bool clearBits) {
-  if ((levels & (1u << ink)) == 0) return;
+// Each mask indexes the source ink coverage (0..3). Transparent pixels keep the background.
+struct Paint {
+  uint8_t writes;
+  uint8_t clears;
+};
+
+constexpr Paint paintForPlane(Plane plane, bool twoBit, bool black) {
+  if (!twoBit) return {0x02, static_cast<uint8_t>(black ? 0x02 : 0)};
+  switch (plane) {
+    case Plane::BW:
+      return {0x0e, static_cast<uint8_t>(black ? 0x0e : 0)};
+    case Plane::GrayLSB:
+      return {0x04, 0};
+    case Plane::GrayMSB:
+      return {0x06, 0};
+    case Plane::AbsoluteLSB:
+      return {0x0e, static_cast<uint8_t>(black ? 0x0a : 0x04)};
+    case Plane::AbsoluteMSB:
+      return {0x0e, static_cast<uint8_t>(black ? 0x0c : 0x02)};
+  }
+  return {};
+}
+
+__attribute__((always_inline)) inline void paint(uint8_t* buffer, int destination, uint8_t coverage, Paint plan) {
+  const unsigned ink = 1u << coverage;
+  if (!(plan.writes & ink)) return;
   const uint8_t mask = 0x80u >> (destination & 7);
-  if (clearBits)
+  if (plan.clears & ink)
     buffer[destination >> 3] &= static_cast<uint8_t>(~mask);
   else
     buffer[destination >> 3] |= mask;
 }
 
-// Paint a packed glyph into target.
-//
-// bitmap: rows are contiguous, MSB first, 1 or 2 bits per pixel; widths need
-//   not be byte-aligned. 2bpp values are 0=white, 1=light gray, 2=dark gray,
-//   3=black. 1bpp value 1 is ink.
-// plane: which 2bpp values are painted. BW paints every non-white value and
-//   honours state (true clears the bit, i.e. black). The gray planes only ever
-//   set bits, because there 0 means leave alone and 1 means update: MSB paints
-//   both grays, LSB paints dark gray only. 1bpp glyphs paint ink with state on
-//   every plane.
-// Clipping happens before pixel decoding, so fully hidden glyphs cost nothing.
+// Packed 1-bit or 2-bit glyphs have contiguous rows, including non-byte-aligned widths.
+// Absolute grayscale stores both bits of each nontransparent pixel's target tone.
 template <bool paired>
 inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
                      const Target& target, Clip clip, uint8_t* secondBuffer) {
-  // Bit n of levels set means source value n is painted.
-  uint8_t levels = 0x02;
-  bool clearBits = state;
-  if (twoBit) {
-    levels = plane == Plane::BW ? 0x0e : plane == Plane::GrayMSB ? 0x06 : 0x04;
-    if (plane != Plane::BW) clearBits = false;
-  }
-
+  const Paint first = paintForPlane(plane, twoBit, state);
+  const Plane secondPlane = plane == Plane::GrayLSB       ? Plane::GrayMSB
+                            : plane == Plane::AbsoluteLSB ? Plane::AbsoluteMSB
+                                                          : plane;
+  const Paint second = paintForPlane(secondPlane, twoBit, state);
   const auto paintPixel = [&](int destination, uint8_t ink) __attribute__((always_inline)) {
-    paint(target.buffer, destination, ink, levels, clearBits);
-    if constexpr (paired) {
-      const uint8_t secondLevels = twoBit && plane != Plane::BW ? 0x06 : levels;
-      paint(secondBuffer, destination, ink, secondLevels, clearBits);
-    }
+    paint(target.buffer, destination, ink, first);
+    if constexpr (paired) paint(secondBuffer, destination, ink, second);
   };
 
   // Intersect with the glyph bounds, then with the panel width and the
@@ -167,9 +174,9 @@ inline void draw(const uint8_t* bitmap, int width, int height, bool twoBit, Plan
 }
 
 // Identical geometry and clipping for both planes; decode each source pixel once.
-inline void drawGrayPair(const uint8_t* bitmap, int width, int height, bool twoBit, bool absolute, bool state,
+inline void drawGrayPair(const uint8_t* bitmap, int width, int height, bool twoBit, Plane lsbPlane, bool state,
                          const Target& lsb, uint8_t* msb, Clip clip) {
-  drawImpl<true>(bitmap, width, height, twoBit, absolute ? Plane::BW : Plane::GrayLSB, state, lsb, clip, msb);
+  drawImpl<true>(bitmap, width, height, twoBit, lsbPlane, state, lsb, clip, msb);
 }
 
 }  // namespace glyphBitmap

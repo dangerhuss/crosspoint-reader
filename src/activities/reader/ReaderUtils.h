@@ -200,23 +200,17 @@ inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntil
   }
 }
 
-// Display the B/W base of a page whose grayscale pass follows. Panels that
-// combine the base (Paper Mono) defer the activation so base + gray planes go
-// out as one waveform — displaying the base separately makes the gray pass
-// re-drive the whole text body (a visible flash). Other panels display
-// normally. Same refresh-cadence bookkeeping as displayWithRefreshCycle.
-inline void displayBaseWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
-  if (renderer.grayscaleCapabilities().base != HalDisplay::GrayscaleBase::Combined) {
-    displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
-    return;
-  }
+// Stage the B/W base for a combined overlay. The driver may still need a
+// separate cleaning refresh for HALF or when its panel history is unknown.
+inline bool beginCombinedGrayscaleWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
   const auto mode = (pagesUntilFullRefresh <= 1) ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
-  renderer.displayGrayscaleBase(mode);
+  if (!renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Overlay, mode)) return false;
   if (pagesUntilFullRefresh <= 1) {
     pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
   } else {
     pagesUntilFullRefresh--;
   }
+  return true;
 }
 
 // Book page presentation: lets the panel use its reading waveform.

@@ -50,7 +50,8 @@ void compare(int orientation, int rotation, bool twoBit, Plane plane, bool state
   // Nonuniform background and guards verify transparent pixels and all off-band bytes.
   std::vector<uint8_t> expected(rows * STRIDE + 32);
   for (size_t i = 0; i < expected.size(); ++i) expected[i] = static_cast<uint8_t>(i * 53 + 0xa5);
-  auto actual = expected;
+  const auto background = expected;
+  auto actual = background;
   for (int gy = 0; gy < height; ++gy) {
     for (int gx = 0; gx < width; ++gx) {
       const int lx = x + gx * dxX + gy * dyX;
@@ -66,7 +67,13 @@ void compare(int orientation, int rotation, bool twoBit, Plane plane, bool state
         if (plane == Plane::BW) draw = value < 3;
         if (plane == Plane::GrayLSB) draw = value == 1;
         if (plane == Plane::GrayMSB) draw = value == 1 || value == 2;
-        if (plane != Plane::BW) black = false;
+        if (plane == Plane::GrayLSB || plane == Plane::GrayMSB) black = false;
+        if (plane == Plane::AbsoluteLSB || plane == Plane::AbsoluteMSB) {
+          draw = value < 3;
+          const int tone = state ? value : 3 - value;
+          const int bit = plane == Plane::AbsoluteMSB ? 2 : 1;
+          black = !(tone & bit);
+        }
       } else {
         draw = (bitmap[source / 8] >> (7 - source % 8)) & 1;
       }
@@ -89,22 +96,23 @@ void compare(int orientation, int rotation, bool twoBit, Plane plane, bool state
       actual.data() + 16, PANEL_WIDTH, STRIDE, originY, rows, {px, py, xx - px, xy - py, yx - px, yy - py}};
   glyphBitmap::draw(bitmap.data(), width, height, twoBit, plane, state, target, local);
   EXPECT_EQ(expected, actual);
-  if (plane == Plane::GrayMSB) return;
-  auto pairLsb = expected;
-  auto pairMsb = expected;
-  auto referenceLsb = expected;
-  auto referenceMsb = expected;
+  if (plane == Plane::GrayMSB || plane == Plane::AbsoluteMSB) return;
+  auto pairLsb = background;
+  auto pairMsb = background;
+  auto referenceLsb = background;
+  auto referenceMsb = background;
   auto pairedTarget = target;
   pairedTarget.buffer = pairLsb.data() + 16;
-  const bool absolute = plane == Plane::BW;
-  glyphBitmap::drawGrayPair(bitmap.data(), width, height, twoBit, absolute, state, pairedTarget, pairMsb.data() + 16,
+  glyphBitmap::drawGrayPair(bitmap.data(), width, height, twoBit, plane, state, pairedTarget, pairMsb.data() + 16,
                             local);
   auto referenceTarget = target;
   referenceTarget.buffer = referenceLsb.data() + 16;
   glyphBitmap::draw(bitmap.data(), width, height, twoBit, plane, state, referenceTarget, local);
   referenceTarget.buffer = referenceMsb.data() + 16;
-  glyphBitmap::draw(bitmap.data(), width, height, twoBit, absolute ? Plane::BW : Plane::GrayMSB, state, referenceTarget,
-                    local);
+  const Plane secondPlane = plane == Plane::AbsoluteLSB ? Plane::AbsoluteMSB
+                            : plane == Plane::GrayLSB   ? Plane::GrayMSB
+                                                        : Plane::BW;
+  glyphBitmap::draw(bitmap.data(), width, height, twoBit, secondPlane, state, referenceTarget, local);
   EXPECT_EQ(referenceLsb, pairLsb);
   EXPECT_EQ(referenceMsb, pairMsb);
 }
@@ -114,7 +122,7 @@ TEST(GlyphBitmap, MatchesPerPixelReferenceAcrossOrientationsRotationsPlanesAndCl
   for (int orientation = 0; orientation < 4; ++orientation) {
     for (int rotation = 0; rotation < 2; ++rotation) {
       for (bool twoBit : {false, true}) {
-        for (Plane plane : {Plane::BW, Plane::GrayLSB, Plane::GrayMSB}) {
+        for (Plane plane : {Plane::BW, Plane::GrayLSB, Plane::GrayMSB, Plane::AbsoluteLSB, Plane::AbsoluteMSB}) {
           for (bool state : {false, true}) {
             for (int width : {1, 3, 7, 16, 31}) {
               for (const auto [x, y] : {std::pair{-5, -3}, std::pair{0, 0}, std::pair{9, 11}, std::pair{29, 31}}) {

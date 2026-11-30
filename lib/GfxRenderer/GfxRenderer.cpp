@@ -559,7 +559,6 @@ template <TextRotation rotation = TextRotation::None>
 static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
                            const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
                            const bool pixelState, const EpdFontFamily::Style style) {
-  if (renderer.grayPlanesAreAbsolute()) renderMode = GfxRenderer::BW;
   EpdGlyph scratch;
   GlyphBitmapSource source;
   const EpdGlyph* glyph = fontFamily.getGlyphMetrics(cp, scratch, style, &source);
@@ -642,12 +641,17 @@ void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const 
   physical.dyX = nextX - physical.x;
   physical.dyY = nextY - physical.y;
 
-  const glyphBitmap::Plane plane = mode == BW              ? glyphBitmap::Plane::BW
-                                   : mode == GRAYSCALE_MSB ? glyphBitmap::Plane::GrayMSB
-                                                           : glyphBitmap::Plane::GrayLSB;
+  using glyphBitmap::Plane;
+  Plane plane = Plane::BW;
+  if (mode != BW && absoluteGlyphs != AbsoluteGlyphs::Monochrome) {
+    if (absoluteGlyphs == AbsoluteGlyphs::Antialiased)
+      plane = mode == GRAYSCALE_MSB ? Plane::AbsoluteMSB : Plane::AbsoluteLSB;
+    else
+      plane = mode == GRAYSCALE_MSB ? Plane::GrayMSB : Plane::GrayLSB;
+  }
 #ifdef BOARD_HAS_PSRAM
   if (_grayPairMsb) {
-    glyphBitmap::drawGrayPair(bitmap, width, height, twoBit, absoluteGrayPlanes, state, target, _grayPairMsb, clip);
+    glyphBitmap::drawGrayPair(bitmap, width, height, twoBit, plane, state, target, _grayPairMsb, clip);
     return;
   }
 #endif
@@ -1658,7 +1662,7 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
       if (renderMode == BW && val < 3) {
         drawPixel(screenX, screenY);
       } else if (renderMode == GRAYSCALE_LSB || renderMode == GRAYSCALE_MSB) {
-        const auto pixel = grayPlanePixel(val, renderMode == GRAYSCALE_MSB, absoluteGrayPlanes);
+        const auto pixel = grayPlanePixel(val, renderMode == GRAYSCALE_MSB, grayPlanesAreAbsolute());
         if (pixel.write) drawPixel(screenX, screenY, pixel.black);
       }
     }
@@ -2641,16 +2645,18 @@ size_t GfxRenderer::getBufferSize() const { return frameBufferSize; }
 // void GfxRenderer::grayscaleRevert() const { display.grayscaleRevert(); }
 
 void GfxRenderer::displayGrayscaleBase(HalDisplay::RefreshMode fallback) const {
-  absoluteGrayPlanes = false;
+  absoluteGlyphs = AbsoluteGlyphs::Inactive;
   display.displayGrayscaleBase(applyPromotedRefresh(fallback), fadingFix);
 }
 
-bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback) const {
-  absoluteGrayPlanes = false;
+bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback,
+                                       bool antialiasText) const {
+  absoluteGlyphs = AbsoluteGlyphs::Inactive;
   if (!display.displayGrayscaleBase(mode, promotedRefreshPending_ ? promotedRefresh_ : fallback, fadingFix))
     return false;
   promotedRefreshPending_ = false;
-  absoluteGrayPlanes = mode != HalDisplay::GrayscaleMode::Overlay;
+  if (mode != HalDisplay::GrayscaleMode::Overlay)
+    absoluteGlyphs = antialiasText ? AbsoluteGlyphs::Antialiased : AbsoluteGlyphs::Monochrome;
   return true;
 }
 
@@ -2673,13 +2679,13 @@ void GfxRenderer::copyGrayscaleMsbBuffers() const { display.copyGrayscaleMsbBuff
 
 void GfxRenderer::displayGrayBuffer() const {
   display.displayGrayBuffer(fadingFix);
-  absoluteGrayPlanes = false;
+  absoluteGlyphs = AbsoluteGlyphs::Inactive;
 }
 
 void GfxRenderer::setRenderMode(RenderMode mode) {
-  if (mode == BW && absoluteGrayPlanes) {
+  if (mode == BW && grayPlanesAreAbsolute()) {
     display.cleanupGrayscaleBuffers(nullptr);  // cancel an unfinished absolute pass
-    absoluteGrayPlanes = false;
+    absoluteGlyphs = AbsoluteGlyphs::Inactive;
   }
   renderMode = mode;
 }

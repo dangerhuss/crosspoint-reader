@@ -50,7 +50,8 @@ class GfxRenderer {
 
   HalDisplay& display;
   RenderMode renderMode;
-  mutable bool absoluteGrayPlanes = false;
+  enum class AbsoluteGlyphs : uint8_t { Inactive, Monochrome, Antialiased };
+  mutable AbsoluteGlyphs absoluteGlyphs = AbsoluteGlyphs::Inactive;
   bool ditherImagesInBw = false;
   Orientation orientation;
   bool fadingFix;
@@ -442,13 +443,13 @@ class GfxRenderer {
   // follows (X3: OEM differential base waveform; others: plain display with
   // `fallback`).
   void displayGrayscaleBase(HalDisplay::RefreshMode fallback = HalDisplay::HALF_REFRESH) const;
-  bool displayGrayscaleBase(HalDisplay::GrayscaleMode mode,
-                            HalDisplay::RefreshMode fallback = HalDisplay::HALF_REFRESH) const;
+  bool displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback = HalDisplay::HALF_REFRESH,
+                            bool antialiasText = false) const;
   void copyGrayscaleLsbBuffers() const;
   void copyGrayscaleMsbBuffers() const;
   void displayGrayBuffer() const;
   // Active input encoding, used when drawing monochrome overlays into planes.
-  bool grayPlanesAreAbsolute() const { return absoluteGrayPlanes; }
+  bool grayPlanesAreAbsolute() const { return absoluteGlyphs != AbsoluteGlyphs::Inactive; }
   // B/W pass: draw 2-bit image pixels as a 2x2 ordered dither instead of
   // "any ink is black". Only for pages that get no image grayscale pass,
   // because overlay gray planes expect every gray pixel black in the base.
