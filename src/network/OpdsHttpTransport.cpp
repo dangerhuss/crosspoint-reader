@@ -1,5 +1,7 @@
 #include "OpdsHttpTransport.h"
 
+#include <ReaderTunnel.h>
+
 #include "network/HttpDownloader.h"
 #include "util/UrlUtils.h"
 
@@ -16,9 +18,11 @@ fo::HttpResult OpdsHttpTransport::get(const std::string& url, const fo::HttpAuth
   options.headers = auth.headers;
   if (accept) options.accept = accept;
   if (acceptLanguage) options.acceptLanguage = acceptLanguage;
-  options.captureErrorBody = captureErrorBody;
+  // This tunnel uses Basic and custom headers. Its HTTP challenge must not
+  // start an SDK OAuth flow that sends the configured login elsewhere.
+  options.captureErrorBody = captureErrorBody && readerTunnel::classifyUrl(url) != readerTunnel::Transport::VERIFIED;
   options.statusOut = &result.status;
-  if (captureErrorBody) options.wwwAuthenticateOut = &result.wwwAuthenticate;
+  if (options.captureErrorBody) options.wwwAuthenticateOut = &result.wwwAuthenticate;
   result.ok = HttpDownloader::fetchUrl(url, onChunk, options);
   result.redirected = HttpDownloader::lastAnswerRedirected();
   return result;
