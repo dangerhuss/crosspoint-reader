@@ -13,6 +13,7 @@
 #include <OpdsFeedParser.h>
 #include <OpdsPublicationDoc.h>
 #include <OpdsSearchTemplate.h>
+#include <ReaderTunnel.h>
 #include <ResumableFetch.h>
 #include <StreamingJsonParser.h>
 #include <Util.h>
@@ -91,7 +92,7 @@ void OpdsBookBrowserActivity::onEnter() {
   // (both request header and language-map title resolution).
   const std::string normalizedServerUrl = server.url.empty() ? std::string() : UrlUtils::ensureProtocol(server.url);
   opdsClient.setServer(normalizedServerUrl, server.username, server.password, server.activeCustomHeaders());
-  {
+  if (readerTunnel::classifyUrl(normalizedServerUrl) != readerTunnel::Transport::VERIFIED) {
     const OpdsTokens t = OPDS_TOKENS.get(tokenKey());
     opdsClient.setTokens(t.accessToken, t.refreshToken, t.refreshUrl);
   }

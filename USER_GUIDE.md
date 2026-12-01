@@ -419,6 +419,15 @@ You can also manage OPDS servers from the web interface while in File Transfer m
 
 For web-based Wi-Fi network management, see [Web Settings (Wi-Fi + OPDS)](#366-web-settings-wi-fi--opds).
 
+##### Crusty Cloudflare Tunnel
+
+In **Settings → Connectivity → OPDS Servers**, add an entry with the URL `https://crusty.dangerhuss.com/opds`. Fill in both custom header slots using your issued values.
+
+- `CF-Access-Client-Id: <issued ID>`
+- `CF-Access-Client-Secret: <issued secret>`
+
+The reader verifies the Cloudflare hostname and certificate dates. A renewed certificate works when it chains to Google Trust Services Root R4. If the connection drops during a book or cover download, the reader retries once from the beginning.
+
 #### 3.6.6 Web Settings (Wi-Fi + OPDS)
 
 While in **File Transfer** mode, the web settings page includes management cards for both **Wi-Fi Networks** and **OPDS Servers**.

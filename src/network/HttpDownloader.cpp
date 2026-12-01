@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Logging.h>
+#include <ReaderTunnel.h>
 #include <ResumableFetch.h>
 
 #include <algorithm>
@@ -26,7 +27,6 @@ constexpr size_t MAX_RESPONSE_BYTES = 4096;
 
 void applyCommonClientSetup(freeink::SecureHttpClient& http) {
   http.setTimeout(HTTP_TIMEOUT_MS);
-  http.setInsecure();
   // setUserAgent replaces SecureHttpClient's built-in UA; addHeader would
   // append a second User-Agent header, which strict servers reject (aiohttp
   // answers 400 "Duplicate 'User-Agent' header found").
@@ -41,7 +41,7 @@ bool g_lastRedirected = false;
 // All HTTP(S) fetches go through wolfSSL (the firmware's only TLS stack: it
 // speaks TLS 1.3 and reads large bodies reliably). Plain-http URLs still use a
 // WiFiClient here, so this is safe for non-TLS targets too. A body cut short
-// mid-transfer resumes with a Range request (see ResumableFetch.h).
+// mid-transfer either restarts on the verified tunnel or resumes with Range.
 HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::string& username,
                                            const std::string& password,
                                            const std::vector<HttpDownloader::Header>& headers,
@@ -50,22 +50,39 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   WifiPowerSaveGuard psGuard;
   freeink::FetchOptions options;
   options.redirectToHttp = downgradeRedirectsToHttp;
+  const auto transport = readerTunnel::classifyUrl(url);
   bool answeredBySameOrigin = true;
-  const freeink::FetchResult result = freeink::fetchResumable(
-      url, options,
-      [&](freeink::SecureHttpClient& http, const bool sameOrigin) {
-        answeredBySameOrigin = sameOrigin;
-        applyCommonClientSetup(http);
-        // Credentials and caller headers stay with the starting origin; a
-        // redirect elsewhere (or to plain http) gets neither.
-        if (sameOrigin) {
-          if (!username.empty() && !password.empty()) http.setBasicAuth(username, password);
-          for (const auto& h : headers) http.addHeader(h.first, h.second);
-        }
-        LOG_DBG("HTTP", "wolfSSL GET: %s (heap %u, max block %u)", url.c_str(), (unsigned)ESP.getFreeHeap(),
-                (unsigned)ESP.getMaxAllocHeap());
-      },
-      sink, [cancelFlag] { return cancelFlag && *cancelFlag; });
+  const auto applyCredentials = [&](freeink::SecureHttpClient& http) {
+    if (!username.empty() && !password.empty()) http.setBasicAuth(username, password);
+    for (const auto& header : headers) http.addHeader(header.first, header.second);
+  };
+  const auto canceled = [cancelFlag] { return cancelFlag && *cancelFlag; };
+  freeink::FetchResult result;
+  switch (transport) {
+    case readerTunnel::Transport::VERIFIED:
+      result = readerTunnel::fetchFull(
+          url, sink,
+          [&](freeink::SecureHttpClient& http) {
+            applyCommonClientSetup(http);
+            applyCredentials(http);
+          },
+          canceled);
+      break;
+    case readerTunnel::Transport::OTHER:
+      result = freeink::fetchResumable(
+          url, options,
+          [&](freeink::SecureHttpClient& http, const bool sameOrigin) {
+            answeredBySameOrigin = sameOrigin;
+            applyCommonClientSetup(http);
+            http.setInsecure();
+            if (sameOrigin) applyCredentials(http);
+          },
+          sink, canceled);
+      break;
+    case readerTunnel::Transport::REJECTED:
+      result.status = -1;
+      break;
+  }
   if (bytesOut) *bytesOut = result.bytes;
   // FetchResult::status is -1 when no response arrived (bad URL, DNS, connect, TLS).
   g_lastStatus = result.status < 0 ? 0 : result.status;
@@ -74,11 +91,11 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   if (result.aborted) return HttpDownloader::ABORTED;
   if (result.stopped) return HttpDownloader::FILE_ERROR;
   if (result.status == 401 || result.status == 403) {
-    LOG_ERR("HTTP", "wolfSSL request unauthorized: status %d: %s", result.status, url.c_str());
+    LOG_ERR("HTTP", "wolfSSL request unauthorized: status %d", result.status);
     return HttpDownloader::UNAUTHORIZED;
   }
   if (result.status < 200 || result.status >= 300) {
-    LOG_ERR("HTTP", "wolfSSL request failed: status %d: %s", result.status, url.c_str());
+    LOG_ERR("HTTP", "wolfSSL request failed: status %d", result.status);
     return HttpDownloader::HTTP_ERROR;
   }
   if (!result.complete) {
@@ -96,7 +113,6 @@ bool HttpDownloader::lastAnswerRedirected() { return g_lastRedirected; }
 
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const std::string& username,
                               const std::string& password, const std::vector<Header>& headers) {
-  LOG_DBG("HTTP", "Fetching: %s", url.c_str());
   freeink::FetchSink sink;
   sink.write = onData;
   return runGetSecure(url, username, password, headers, sink) == OK;
@@ -110,20 +126,29 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
   WifiPowerSaveGuard psGuard;
   std::string current = url;
   const std::string startOrigin = freeink::fetchOrigin(url);
+  bool enteredTunnel = false;
   int status = 0;
+  bool complete = false;
   bool sinkStopped = false;
   if (options.wwwAuthenticateOut) options.wwwAuthenticateOut->clear();
   for (int hop = 0; hop <= MAX_REDIRECTS; ++hop) {
     freeink::SecureHttpClient http;
-    if (!http.begin(current)) {
-      LOG_ERR("HTTP", "bad URL: %s", current.c_str());
+    const bool sameOrigin = freeink::fetchOrigin(current) == startOrigin;
+    const auto transport = readerTunnel::classifyUrl(current);
+    const bool targetIsTunnel = transport == readerTunnel::Transport::VERIFIED;
+    if (enteredTunnel && !targetIsTunnel) {
+      LOG_ERR("HTTP", "Tunnel redirect left its origin");
+      break;
+    }
+    if (!readerTunnel::configureClient(http, transport) || !http.begin(current)) {
+      LOG_ERR("HTTP", "Invalid URL");
       status = 0;
       break;
     }
+    enteredTunnel = enteredTunnel || targetIsTunnel;
     applyCommonClientSetup(http);
-    // Credentials belong to the starting origin only: a redirect to another
-    // origin (a CDN) must not receive them.
-    if (freeink::fetchOrigin(current) == startOrigin) {
+    // Credentials belong to the starting origin only.
+    if (sameOrigin) {
       if (!options.bearer.empty()) {
         http.addHeader("Authorization", "Bearer " + options.bearer);
       } else if (!options.username.empty() && !options.password.empty()) {
@@ -134,7 +159,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     if (!options.accept.empty()) http.addHeader("Accept", options.accept);
     if (!options.acceptLanguage.empty()) http.addHeader("Accept-Language", options.acceptLanguage);
 
-    LOG_DBG("HTTP", "wolfSSL GET: %s", current.c_str());
+    LOG_DBG("HTTP", "wolfSSL GET");
     status = http.GET([&](const uint8_t* data, size_t len) {
       const int st = http.getStatus();
       const bool wanted = (st >= 200 && st < 300) || (options.captureErrorBody && st == 401);
@@ -145,6 +170,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
       }
       return true;
     });
+    complete = http.responseComplete();
     if (options.wwwAuthenticateOut) *options.wwwAuthenticateOut = http.getCombinedHeader("www-authenticate");
     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
       const std::string location = http.getHeader("location");
@@ -156,7 +182,7 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
   g_lastStatus = status > 0 ? status : 0;
   g_lastRedirected = freeink::fetchOrigin(current) != startOrigin;
   if (options.statusOut) *options.statusOut = g_lastStatus;
-  return status >= 200 && status < 300 && !sinkStopped;
+  return status >= 200 && status < 300 && complete && !sinkStopped;
 }
 
 bool HttpDownloader::postForm(const std::string& url, const std::string& formBody, std::string& outResponse,
@@ -164,14 +190,14 @@ bool HttpDownloader::postForm(const std::string& url, const std::string& formBod
   WifiPowerSaveGuard psGuard;
   outResponse.clear();
   freeink::SecureHttpClient http;
-  if (!http.begin(url)) {
-    LOG_ERR("HTTP", "bad URL: %s", url.c_str());
+  if (!readerTunnel::configureClient(http, readerTunnel::classifyUrl(url)) || !http.begin(url)) {
+    LOG_ERR("HTTP", "Invalid URL");
     if (statusOut) *statusOut = 0;
     return false;
   }
   applyCommonClientSetup(http);
   http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-  LOG_DBG("HTTP", "wolfSSL POST: %s", url.c_str());
+  LOG_DBG("HTTP", "wolfSSL POST");
   const int status = http.sendRequest("POST", reinterpret_cast<const uint8_t*>(formBody.data()), formBody.size(),
                                       [&outResponse](const uint8_t* data, size_t len) {
                                         const size_t room =
@@ -186,7 +212,7 @@ bool HttpDownloader::postForm(const std::string& url, const std::string& formBod
 HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url, const std::string& body,
                                                          const std::string& contentType, const std::string& destPath,
                                                          ProgressCallback progress, const bool* cancelFlag) {
-  LOG_DBG("HTTP", "POST download: %s -> %s", url.c_str(), destPath.c_str());
+  LOG_DBG("HTTP", "POST download");
   WifiPowerSaveGuard psGuard;
 
   const std::string partPath = destPath + ".part";
@@ -198,8 +224,8 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
   }
 
   freeink::SecureHttpClient http;
-  if (!http.begin(url)) {
-    LOG_ERR("HTTP", "bad URL: %s", url.c_str());
+  if (!readerTunnel::configureClient(http, readerTunnel::classifyUrl(url)) || !http.begin(url)) {
+    LOG_ERR("HTTP", "Invalid URL");
     return HTTP_ERROR;
   }
   applyCommonClientSetup(http);
@@ -231,7 +257,7 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
   } else if (writeFailed) {
     result = FILE_ERROR;
   } else if (status < 200 || status >= 300) {
-    LOG_ERR("HTTP", "POST failed: status %d: %s", status, url.c_str());
+    LOG_ERR("HTTP", "POST failed: status %d", status);
     result = HTTP_ERROR;
   } else if (downloaded == 0) {
     LOG_ERR("HTTP", "no data received");
@@ -258,7 +284,7 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
                                                              const std::string& username, const std::string& password,
                                                              const std::vector<Header>& headers,
                                                              bool downgradeRedirectsToHttp) {
-  LOG_DBG("HTTP", "Downloading: %s -> %s", url.c_str(), destPath.c_str());
+  LOG_DBG("HTTP", "Downloading");
 
   // Stage in <dest>.part: a failed or cancelled download never replaces an
   // existing copy, and a partial file never sits under the real name.
