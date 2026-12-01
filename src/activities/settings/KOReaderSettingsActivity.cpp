@@ -152,12 +152,12 @@ void KOReaderSettingsActivity::activateIndex(const int index) {
     KOREADER_STORE.saveToFile();
     requestUpdate();
   } else if (index == IDX_SIGN_UP) {
-    if (!KOREADER_STORE.hasCredentials()) return;
+    if (!KOREADER_STORE.getServerUrl().empty() && !KOREADER_STORE.hasCredentials()) return;
     startActivityForResult(
         std::make_unique<KOReaderAuthActivity>(renderer, mappedInput, KOReaderAuthActivity::Mode::SIGN_UP),
         [](const ActivityResult&) {});
   } else if (index == IDX_AUTHENTICATE) {
-    if (!KOREADER_STORE.hasCredentials()) return;
+    if (!KOREADER_STORE.getServerUrl().empty() && !KOREADER_STORE.hasCredentials()) return;
     startActivityForResult(std::make_unique<KOReaderAuthActivity>(renderer, mappedInput), [](const ActivityResult&) {});
   }
 }
@@ -181,12 +181,7 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
       rowValues_[i] = KOREADER_STORE.getPassword().empty() ? tr(STR_NOT_SET) : "******";
     } else if (i == IDX_SERVER_URL) {
       rowValues_[i] = KOREADER_STORE.getServerUrl();
-      if (rowValues_[i].empty()) {
-        std::string defaultUrl = KOREADER_STORE.getBaseUrl();
-        const auto schemeEnd = defaultUrl.find("://");
-        if (schemeEnd != std::string::npos) defaultUrl.erase(0, schemeEnd + 3);
-        rowValues_[i] = std::string(tr(STR_DEFAULT_VALUE)) + ": " + defaultUrl;
-      }
+      if (rowValues_[i].empty()) rowValues_[i] = tr(STR_NOT_SET);
     } else if (i == IDX_SERVER_TYPE) {
       const auto type = KOREADER_STORE.getServerType();
       rowValues_[i] = type == KOReaderServerType::CROSSPOINT ? tr(STR_CROSSPOINT)
@@ -204,6 +199,8 @@ void KOReaderSettingsActivity::buildScreen(UiScreen& screen) {
     } else if (i == IDX_SYNC_BEHAVIOR) {
       rowValues_[i] =
           KOREADER_STORE.getSyncBehavior() == KOReaderSyncBehavior::SMART ? tr(STR_SMART_SYNC) : tr(STR_ASK_EVERY_TIME);
+    } else if (KOREADER_STORE.getServerUrl().empty()) {
+      rowValues_[i] = tr(STR_NO_SERVER_URL);
     } else {
       rowValues_[i] = KOREADER_STORE.hasCredentials() ? "" : std::string("[") + tr(STR_SET_CREDENTIALS_FIRST) + "]";
     }

@@ -27,6 +27,7 @@ class KOReaderAuthActivity final : public Activity {
 
   Mode mode = Mode::AUTHENTICATE;
   State state = WIFI_SELECTION;
+  bool wifiActivated = false;
   std::string statusMessage;
   std::string errorMessage;
 

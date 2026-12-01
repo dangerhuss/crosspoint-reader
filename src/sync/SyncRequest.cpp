@@ -16,7 +16,6 @@ SyncRequest::SyncRequest() {
   buffer = makeUniqueNoThrow<char[]>(BUFFER_SIZE).release();
 #endif
   http = makeUniqueNoThrow<freeink::SecureHttpClient>();
-  if (http) http->setInsecure();
 }
 
 SyncRequest::~SyncRequest() {

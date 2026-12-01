@@ -6,14 +6,8 @@
 #include <base64.h>
 
 namespace {
-// Default sync server URL. crosspoint-sync speaks the full KOSync protocol, so
-// pointing at any other kosync server (e.g. https://sync.koreader.rocks:443)
-// still works via the custom server URL setting.
-constexpr char DEFAULT_SERVER_URL[] = "https://sync.crosspointreader.com";
-
-// Default before config version 2. Configs saved without a version stamp and an
-// empty serverUrl were implicitly syncing here — they get pinned on upgrade.
-constexpr char LEGACY_DEFAULT_SERVER_URL[] = "https://sync.koreader.rocks:443";
+// Used only to preserve the protocol profile of older saved configurations.
+constexpr char UPSTREAM_CROSSPOINT_SERVER_URL[] = "https://sync.crosspointreader.com";
 
 // Bumped when a change to defaults would alter behavior for existing configs.
 constexpr uint8_t CONFIG_VERSION = 3;
@@ -47,25 +41,15 @@ bool KOReaderCredentialStore::fromJson(JsonVariantConst doc) {
   setCredentials(user, pass);
   setServerUrl(doc["serverUrl"] | "");
 
-  // The default server changed in config v2 (sync.koreader.rocks -> crosspoint-sync).
-  // A pre-v2 config with credentials and no explicit URL was actively syncing
-  // against the old default — pin that URL so the upgrade doesn't switch servers
-  // out from under the user. Fresh setups get the new default.
   const uint8_t cfgVersion = doc["cfgVersion"] | (uint8_t)1;
-  if (cfgVersion < 2) {
-    if (getServerUrl().empty() && hasCredentials()) {
-      LOG_DBG("KRS", "Pre-v2 config used the old default server; pinning %s", LEGACY_DEFAULT_SERVER_URL);
-      setServerUrl(LEGACY_DEFAULT_SERVER_URL);
-    }
-    needsResave = true;
-  }
+  // Pre-v2 accounts without a saved URL used the standard KOSync profile.
+  const bool legacyAccountWithoutUrl = cfgVersion < 2 && getServerUrl().empty() && hasCredentials();
 
-  // v3 replaces hostname-based enhanced-progress detection with an explicit
-  // protocol profile. Preserve previous behavior on upgrade: only the built-in
-  // CrossPoint URL was enhanced, while every custom URL was strict KOSync.
   const JsonVariantConst serverTypeValue = doc["serverType"];
   if (cfgVersion < CONFIG_VERSION || serverTypeValue.isNull()) {
-    setServerType(getBaseUrl() == DEFAULT_SERVER_URL ? KOReaderServerType::CROSSPOINT : KOReaderServerType::KOSYNC);
+    const bool useCrossPointProfile =
+        !legacyAccountWithoutUrl && (getServerUrl().empty() || getBaseUrl() == UPSTREAM_CROSSPOINT_SERVER_URL);
+    setServerType(useCrossPointProfile ? KOReaderServerType::CROSSPOINT : KOReaderServerType::KOSYNC);
     needsResave = true;
   } else {
     const uint8_t type = serverTypeValue.as<uint8_t>();
@@ -146,19 +130,12 @@ bool KOReaderCredentialStore::hasCredentials() const { return !username.empty() 
 
 void KOReaderCredentialStore::setServerUrl(const std::string& url) {
   serverUrl = url;
-  LOG_DBG("KRS", "Set server URL: %s", url.empty() ? "(default)" : url.c_str());
+  LOG_DBG("KRS", "Set server URL: %s", url.empty() ? "(unset)" : url.c_str());
 }
 
 std::string KOReaderCredentialStore::getBaseUrl() const {
-  std::string url;
-  if (serverUrl.empty()) {
-    url = DEFAULT_SERVER_URL;
-  } else if (serverUrl.find("://") == std::string::npos) {
-    // Normalize URL: add http:// if no protocol specified (local servers typically don't have SSL)
-    url = "http://" + serverUrl;
-  } else {
-    url = serverUrl;
-  }
+  if (serverUrl.empty()) return {};
+  std::string url = serverUrl.find("://") == std::string::npos ? "https://" + serverUrl : serverUrl;
 
   // Strip trailing slashes to avoid double-slash in API paths
   while (!url.empty() && url.back() == '/') {

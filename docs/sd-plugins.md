@@ -72,7 +72,9 @@ discover, and update plugins** entry. Selecting it offers:
 The **Hide** preference persists across reboots. Setting **Settings → Connectivity →
 Plugins** to **Enabled** clears it, which brings the installer entry back.
 
-For users who prefer manual installation, Plugin Hub can be downloaded directly
+Crusty blocks the built-in Plugin Hub download. Install Hub manually using the steps below. Requests made by on-device plugins follow the same [outbound HTTPS policy](../USER_GUIDE.md#crusty-cloudflare-tunnel).
+
+For manual installation, Plugin Hub can be downloaded directly
 from <https://github.com/crosspoint-reader/crosspoint-plugin-hub/releases>. Copy or
 extract the `pluginhub` folder so it ends up at one of these supported locations:
 `/.crosspoint/plugins/pluginhub/`, `/plugins/pluginhub/`, or

@@ -4,7 +4,7 @@
 namespace UrlUtils {
 
 /**
- * Prepend http:// if no protocol specified (server will redirect to https if needed)
+ * Prepend https:// if no protocol is specified.
  */
 std::string ensureProtocol(const std::string& url);
 

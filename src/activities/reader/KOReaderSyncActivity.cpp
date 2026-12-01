@@ -342,7 +342,14 @@ void KOReaderSyncActivity::onEnter() {
   app.on(ACTION_ROW, &KOReaderSyncActivity::onResultRow, this);
   app.setScreen(&KOReaderSyncActivity::resultScreen, this);
 
-  // Check for credentials first (plugin-events-only mode needs none).
+  if (!pluginEventsOnly && KOREADER_STORE.getServerUrl().empty()) {
+    state = SYNC_FAILED;
+    statusMessage = tr(STR_NO_SERVER_URL);
+    requestUpdate();
+    return;
+  }
+
+  // Plugin-event delivery needs no sync account.
   if (!pluginEventsOnly && !KOREADER_STORE.hasCredentials()) {
     state = NO_CREDENTIALS;
     requestUpdate();

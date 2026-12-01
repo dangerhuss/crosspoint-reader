@@ -8,9 +8,7 @@
 #include <vector>
 
 /**
- * HTTP client utility for fetching content and downloading files. Built on
- * esp_http_client: https is verified against the CA bundle, plain http is
- * used for local servers (transport is chosen from the URL scheme).
+ * Fetches content over HTTPS from subdomains of dangerhuss.com.
  */
 class HttpDownloader {
  public:
@@ -96,15 +94,11 @@ class HttpDownloader {
    * Download a file to the SD card with optional credentials. `headers` are
    * added to the request (e.g. a Bearer Authorization), alongside any Basic
    * auth derived from username/password.
-   *
-   * downgradeRedirectsToHttp rewrites followed redirect targets from https to
-   * http so the bulk transfer skips a second TLS session (and its ~17KB record
-   * buffer — the OOM site on low-heap C3 boards).
    */
   static DownloadError downloadToFile(const std::string& url, const std::string& destPath,
                                       ProgressCallback progress = nullptr, const bool* cancelFlag = nullptr,
                                       const std::string& username = "", const std::string& password = "",
-                                      const std::vector<Header>& headers = {}, bool downgradeRedirectsToHttp = false);
+                                      const std::vector<Header>& headers = {});
 
   /**
    * POST a body (e.g. an LCP license to the fulfillment service) and stream

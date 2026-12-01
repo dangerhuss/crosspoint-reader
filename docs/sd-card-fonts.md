@@ -17,6 +17,8 @@ There are three ways to install `.cpfont` fonts. On devices with external RAM,
 you can copy TTF, OTF, and TTC files to the SD card. You can also upload TTF and
 OTF files through File Transfer.
 
+Crusty blocks the built-in font catalog. Use the [browser upload](#option-2-upload-via-web-browser) or [SD card copy](#option-3-manual-sd-card-copy) steps below.
+
 ### Option 1: Download from device (recommended)
 
 1. Connect your CrossPoint reader to Wi-Fi

@@ -135,6 +135,11 @@ bool syncNow(const uint32_t timeoutMs) {
   return synced;
 }
 
+bool hasUsableWallClock() {
+  const int64_t now = static_cast<int64_t>(time(nullptr));
+  return now >= MIN_VALID_EPOCH && now <= MAX_VALID_EPOCH;
+}
+
 int64_t trustedNow() {
   const int64_t now = static_cast<int64_t>(time(nullptr));
   // Never earlier than a time already seen; 0 while neither is trustworthy.

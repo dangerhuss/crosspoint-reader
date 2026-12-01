@@ -55,7 +55,17 @@ void KOReaderAuthActivity::performAuthentication() {
 
 void KOReaderAuthActivity::onEnter() {
   Activity::onEnter();
+  if (KOREADER_STORE.getServerUrl().empty()) {
+    {
+      RenderLock lock(*this);
+      state = FAILED;
+      errorMessage = tr(STR_NO_SERVER_URL);
+    }
+    requestUpdate();
+    return;
+  }
 
+  wifiActivated = true;
   // Check if already connected
   if (WiFi.status() == WL_CONNECTED) {
     onWifiSelectionComplete(true);
@@ -70,7 +80,7 @@ void KOReaderAuthActivity::onEnter() {
 void KOReaderAuthActivity::onExit() {
   Activity::onExit();
 
-  if (WiFi.getMode() != WIFI_MODE_NULL) {
+  if (wifiActivated && WiFi.getMode() != WIFI_MODE_NULL) {
     WiFi.disconnect(false);
     delay(30);
     silentRestart();

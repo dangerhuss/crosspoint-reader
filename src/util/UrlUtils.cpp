@@ -31,7 +31,7 @@ bool shouldEncode(const unsigned char c) {
 
 std::string ensureProtocol(const std::string& url) {
   if (url.find("://") == std::string::npos) {
-    return "http://" + url;
+    return "https://" + url;
   }
   return url;
 }

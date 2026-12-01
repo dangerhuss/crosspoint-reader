@@ -66,7 +66,10 @@ struct Var {
 // opened, web-server session ended).
 void refreshSubscriptions();
 
-// True when at least one plugin subscribes to `e` (a few string compares).
+// True when at least one plugin subscribes to any event.
+bool anySubscriber();
+
+// True when at least one plugin subscribes to `e`.
 bool anySubscriber(Event e);
 
 // Bit per Event the named plugin subscribes to (0 = none), for disclosing

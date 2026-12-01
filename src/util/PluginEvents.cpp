@@ -138,6 +138,13 @@ void refreshSubscriptions() {
   }
 }
 
+bool anySubscriber() {
+  for (const auto& sub : subscribers) {
+    if (sub.name[0] != '\0' && sub.mask != 0) return true;
+  }
+  return false;
+}
+
 bool anySubscriber(const Event e) {
   for (const auto& sub : subscribers) {
     if (sub.name[0] != '\0' && (sub.mask & eventBit(e))) return true;

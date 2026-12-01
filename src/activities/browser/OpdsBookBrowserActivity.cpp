@@ -92,7 +92,7 @@ void OpdsBookBrowserActivity::onEnter() {
   // (both request header and language-map title resolution).
   const std::string normalizedServerUrl = server.url.empty() ? std::string() : UrlUtils::ensureProtocol(server.url);
   opdsClient.setServer(normalizedServerUrl, server.username, server.password, server.activeCustomHeaders());
-  if (readerTunnel::classifyUrl(normalizedServerUrl) != readerTunnel::Transport::VERIFIED) {
+  if (readerTunnel::classifyUrl(normalizedServerUrl) != readerTunnel::Transport::READER_TUNNEL) {
     const OpdsTokens t = OPDS_TOKENS.get(tokenKey());
     opdsClient.setTokens(t.accessToken, t.refreshToken, t.refreshUrl);
   }

@@ -38,18 +38,14 @@ int g_lastStatus = 0;
 // Whether the last answer came from another origin than the request started at.
 bool g_lastRedirected = false;
 
-// All HTTP(S) fetches go through wolfSSL (the firmware's only TLS stack: it
-// speaks TLS 1.3 and reads large bodies reliably). Plain-http URLs still use a
-// WiFiClient here, so this is safe for non-TLS targets too. A body cut short
-// mid-transfer either restarts on the verified tunnel or resumes with Range.
+// A cut-short download restarts on the reader tunnel or resumes with Range.
 HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::string& username,
                                            const std::string& password,
                                            const std::vector<HttpDownloader::Header>& headers,
                                            const freeink::FetchSink& sink, const bool* cancelFlag = nullptr,
-                                           size_t* bytesOut = nullptr, const bool downgradeRedirectsToHttp = false) {
+                                           size_t* bytesOut = nullptr) {
   WifiPowerSaveGuard psGuard;
   freeink::FetchOptions options;
-  options.redirectToHttp = downgradeRedirectsToHttp;
   const auto transport = readerTunnel::classifyUrl(url);
   bool answeredBySameOrigin = true;
   const auto applyCredentials = [&](freeink::SecureHttpClient& http) {
@@ -59,7 +55,7 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   const auto canceled = [cancelFlag] { return cancelFlag && *cancelFlag; };
   freeink::FetchResult result;
   switch (transport) {
-    case readerTunnel::Transport::VERIFIED:
+    case readerTunnel::Transport::READER_TUNNEL:
       result = readerTunnel::fetchFull(
           url, sink,
           [&](freeink::SecureHttpClient& http) {
@@ -68,18 +64,18 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
           },
           canceled);
       break;
-    case readerTunnel::Transport::OTHER:
+    case readerTunnel::Transport::OWNED_HTTPS:
       result = freeink::fetchResumable(
           url, options,
           [&](freeink::SecureHttpClient& http, const bool sameOrigin) {
             answeredBySameOrigin = sameOrigin;
             applyCommonClientSetup(http);
-            http.setInsecure();
             if (sameOrigin) applyCredentials(http);
           },
           sink, canceled);
       break;
     case readerTunnel::Transport::REJECTED:
+      LOG_ERR("HTTP", "Outbound HTTP requires HTTPS to a subdomain of dangerhuss.com");
       result.status = -1;
       break;
   }
@@ -135,12 +131,12 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
     freeink::SecureHttpClient http;
     const bool sameOrigin = freeink::fetchOrigin(current) == startOrigin;
     const auto transport = readerTunnel::classifyUrl(current);
-    const bool targetIsTunnel = transport == readerTunnel::Transport::VERIFIED;
+    const bool targetIsTunnel = transport == readerTunnel::Transport::READER_TUNNEL;
     if (enteredTunnel && !targetIsTunnel) {
       LOG_ERR("HTTP", "Tunnel redirect left its origin");
       break;
     }
-    if (!readerTunnel::configureClient(http, transport) || !http.begin(current)) {
+    if (!http.begin(current)) {
       LOG_ERR("HTTP", "Invalid URL");
       status = 0;
       break;
@@ -190,7 +186,7 @@ bool HttpDownloader::postForm(const std::string& url, const std::string& formBod
   WifiPowerSaveGuard psGuard;
   outResponse.clear();
   freeink::SecureHttpClient http;
-  if (!readerTunnel::configureClient(http, readerTunnel::classifyUrl(url)) || !http.begin(url)) {
+  if (!http.begin(url)) {
     LOG_ERR("HTTP", "Invalid URL");
     if (statusOut) *statusOut = 0;
     return false;
@@ -215,6 +211,12 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
   LOG_DBG("HTTP", "POST download");
   WifiPowerSaveGuard psGuard;
 
+  freeink::SecureHttpClient http;
+  if (!http.begin(url)) {
+    LOG_ERR("HTTP", "Invalid URL");
+    return HTTP_ERROR;
+  }
+
   const std::string partPath = destPath + ".part";
   Storage.remove(partPath.c_str());
   HalFile file;
@@ -223,11 +225,6 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
     return FILE_ERROR;
   }
 
-  freeink::SecureHttpClient http;
-  if (!readerTunnel::configureClient(http, readerTunnel::classifyUrl(url)) || !http.begin(url)) {
-    LOG_ERR("HTTP", "Invalid URL");
-    return HTTP_ERROR;
-  }
   applyCommonClientSetup(http);
   http.addHeader("Content-Type", contentType);
 
@@ -282,8 +279,7 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
 HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& url, const std::string& destPath,
                                                              ProgressCallback progress, const bool* cancelFlag,
                                                              const std::string& username, const std::string& password,
-                                                             const std::vector<Header>& headers,
-                                                             bool downgradeRedirectsToHttp) {
+                                                             const std::vector<Header>& headers) {
   LOG_DBG("HTTP", "Downloading");
 
   // Stage in <dest>.part: a failed or cancelled download never replaces an
@@ -306,8 +302,7 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   sink.progress = progress;
 
   size_t downloaded = 0;
-  const DownloadError result =
-      runGetSecure(url, username, password, headers, sink, cancelFlag, &downloaded, downgradeRedirectsToHttp);
+  const DownloadError result = runGetSecure(url, username, password, headers, sink, cancelFlag, &downloaded);
   // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would
   // otherwise close only after the remove. A failed rewind leaves no open handle.
   if (file.isOpen()) file.close();

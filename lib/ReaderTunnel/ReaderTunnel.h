@@ -12,13 +12,10 @@ struct FetchSink;
 
 namespace readerTunnel {
 
-enum class Transport { OTHER, VERIFIED, REJECTED };
+enum class Transport { OWNED_HTTPS, READER_TUNNEL, REJECTED };
 
-// Only the configured tunnel host uses the dedicated trust policy.
+// The reader tunnel uses its own download framing and retry behavior.
 Transport classifyUrl(std::string_view url);
-
-// Configure a fresh client for this target. Returns false for an invalid tunnel URL.
-bool configureClient(freeink::SecureHttpClient& http, Transport transport);
 
 // GET a verified tunnel resource, restarting once after an incomplete body.
 freeink::FetchResult fetchFull(const std::string& url, const freeink::FetchSink& sink,

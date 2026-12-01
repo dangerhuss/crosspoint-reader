@@ -20,7 +20,8 @@ fo::HttpResult OpdsHttpTransport::get(const std::string& url, const fo::HttpAuth
   if (acceptLanguage) options.acceptLanguage = acceptLanguage;
   // This tunnel uses Basic and custom headers. Its HTTP challenge must not
   // start an SDK OAuth flow that sends the configured login elsewhere.
-  options.captureErrorBody = captureErrorBody && readerTunnel::classifyUrl(url) != readerTunnel::Transport::VERIFIED;
+  options.captureErrorBody =
+      captureErrorBody && readerTunnel::classifyUrl(url) != readerTunnel::Transport::READER_TUNNEL;
   options.statusOut = &result.status;
   if (options.captureErrorBody) options.wwwAuthenticateOut = &result.wwwAuthenticate;
   result.ok = HttpDownloader::fetchUrl(url, onChunk, options);

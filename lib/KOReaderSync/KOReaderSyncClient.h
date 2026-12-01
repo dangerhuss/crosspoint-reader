@@ -59,8 +59,6 @@ struct KOReaderProgress {
 /**
  * HTTP client for KOReader sync API.
  *
- * Base URL: https://sync.koreader.rocks:443/
- *
  * API Endpoints:
  *   GET /users/auth - Authenticate (validate credentials)
  *   GET /syncs/progress/:document - Get progress for a document

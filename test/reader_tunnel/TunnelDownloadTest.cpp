@@ -1,3 +1,4 @@
+#include <ReaderEgress.h>
 #include <ReaderTunnel.h>
 #include <ResumableFetch.h>
 
@@ -8,14 +9,14 @@
 // Script both transports at the WiFiClient boundary. TLS setup is observable,
 // and the fake exchanges HTTP without opening a socket.
 namespace {
-const char* trustedRoot = nullptr;
 bool insecure = false;
 }  // namespace
 
 namespace freeink {
-void requireVerifiedReaderTunnelTls() {}
+void requireReaderEgressPolicy() {}
+void reportRejectedOutboundUrl() {}
 SecureClient::~SecureClient() = default;
-void SecureClient::setCACert(const char* pem) { trustedRoot = pem; }
+void SecureClient::setCACert(const char*) {}
 void SecureClient::setInsecure() { insecure = true; }
 int SecureClient::connect(IPAddress, uint16_t) { return 0; }
 int SecureClient::connect(const char* host, uint16_t port) { return _transport.connect(host, port); }
@@ -29,7 +30,7 @@ void SecureClient::flush() { _transport.flush(); }
 void SecureClient::stop() { _transport.stop(); }
 uint8_t SecureClient::connected() { return _transport.connected(); }
 bool SecureClient::tls13Available() { return false; }
-bool hostResolves(const char*) { return true; }
+bool hostResolves(const char*) { return false; }
 }  // namespace freeink
 
 namespace {
@@ -43,7 +44,6 @@ void reset(std::initializer_list<const char*> replies) {
   FakeNet::replies().assign(replies.begin(), replies.end());
   FakeNet::requests().clear();
   FakeNet::hosts().clear();
-  trustedRoot = nullptr;
   insecure = false;
   body.clear();
   rewinds = 0;
@@ -80,7 +80,7 @@ void testRestartAndSameOriginRedirect() {
          "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nUVWXYZ"});
   const auto result = download();
   assert(result.complete && result.bytes == 6 && body == "UVWXYZ" && rewinds == 1);
-  assert(!insecure && trustedRoot && FakeNet::requests().size() == 3);
+  assert(!insecure && FakeNet::requests().size() == 3);
   assert(sent(1, "GET /opds/other.epub ") && sent(2, "GET /opds/other.epub "));
   for (size_t request : {0, 1, 2}) {
     assert(sent(request, "CF-Access-Client-Id: fixture-id") &&
@@ -127,7 +127,8 @@ void testRequiresVerifiableResponseFraming() {
 }
 
 void testRejectsRedirectsOutsideVerifiedOrigin() {
-  for (const char* location : {"https://other.example/opds/book.epub", "http://crusty.dangerhuss.com/opds/book.epub"}) {
+  for (const char* location : {"https://other.example/opds/book.epub", "https://another.dangerhuss.com/opds/book.epub",
+                               "http://crusty.dangerhuss.com/opds/book.epub"}) {
     const std::string redirect =
         std::string("HTTP/1.1 302 Found\r\nLocation: ") + location + "\r\nContent-Length: 0\r\n\r\n";
     reset({redirect.c_str(), "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"});
@@ -140,27 +141,100 @@ void testExactOriginPolicy() {
   reset({});
   using readerTunnel::classifyUrl;
   using readerTunnel::Transport;
-  assert(classifyUrl("HTTPS://CRUSTY.DANGERHUSS.COM:443/opds") == Transport::VERIFIED);
+  assert(classifyUrl("HTTPS://CRUSTY.DANGERHUSS.COM:443/opds") == Transport::READER_TUNNEL);
   assert(classifyUrl("http://crusty.dangerhuss.com/opds") == Transport::REJECTED);
   assert(classifyUrl("https://crusty.dangerhuss.com:0443/opds") == Transport::REJECTED);
   assert(classifyUrl("https://crusty.dangerhuss.com./opds") == Transport::REJECTED);
   assert(classifyUrl("https://login:secret@crusty.dangerhuss.com/opds") == Transport::REJECTED);
-  assert(classifyUrl("https://crusty.dangerhuss.com@elsewhere.example/opds") == Transport::OTHER);
-  assert(classifyUrl("https://crusty.dangerhuss.com.elsewhere.example/opds") == Transport::OTHER);
-  assert(classifyUrl("http://library.local:8080/opds") == Transport::OTHER);
+  assert(classifyUrl("https://crusty.dangerhuss.com@elsewhere.example/opds") == Transport::REJECTED);
+  assert(classifyUrl("https://crusty.dangerhuss.com.elsewhere.example/opds") == Transport::REJECTED);
+  assert(classifyUrl("http://library.local:8080/opds") == Transport::REJECTED);
+  assert(classifyUrl("https://sync.east.dangerhuss.com/?q=a%20b") == Transport::OWNED_HTTPS);
+}
 
+void testSharedHttpPolicy() {
+  constexpr char owned[] = "https://sync.dangerhuss.com/api";
+  constexpr char ok[] = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+  for (const auto* denied :
+       {"https://dangerhuss.com/", "https://-bad.dangerhuss.com/", "https://a-.dangerhuss.com/",
+        "https://a..dangerhuss.com/", "https://a.dangerhuss.com./", "https://a_b.dangerhuss.com/",
+        "https://a.dangerhuss.com:0443/", "https://a.dangerhuss.com:8443/", "https://a.dangerhuss.com.evil/",
+        "https://example@a.dangerhuss.com/", "https://a.dangerhuss.com\\@evil/",
+        "https://a.dangerhuss.com/line\r\nbreak", "https://a.dangerhuss.com/ raw-space", "https://127.0.0.1/",
+        "https://[::1]/", "http://a.dangerhuss.com/", "https://a%2eb.dangerhuss.com/",
+        "https://a.dangerhuss.com:\t443/"}) {
+    reset({ok});
+    freeink::SecureHttpClient http;
+    assert(http.begin(owned));
+    assert(http.GET() == 200);
+    assert(!http.begin(denied));
+    assert(http.GET() == -1);
+    assert(FakeNet::requests().size() == 1 && FakeNet::hosts().size() == 1);
+  }
+
+  reset({ok});
   freeink::SecureHttpClient http;
-  constexpr char tunnel[] = "https://crusty.dangerhuss.com/opds";
-  assert(http.begin(tunnel));
-  assert(readerTunnel::configureClient(http, classifyUrl(tunnel)));
-  assert(http.GET() == -1);  // No response is scripted.
-  assert(!insecure && trustedRoot && std::string_view(trustedRoot).find("-----BEGIN CERTIFICATE-----") == 0);
+  assert(http.begin(owned));
+  http.addHeader("hOsT", "elsewhere.example");
+  http.addHeader("Invalid Name", "ignored");
+  http.addHeader("X-Injected", "one\r\nHost: elsewhere.example");
+  http.addHeader("Transfer-Encoding", "chunked");
+  http.addHeader("Content-Length", "41");
+  http.addHeader("X-Allowed", "fine");
+  assert(http.GET() == 200);
+  assert(sent(0, "Host: sync.dangerhuss.com\r\n"));
+  assert(sent(0, "X-Allowed: fine\r\n"));
+  assert(!sent(0, "elsewhere.example") && !sent(0, "Invalid Name") && !sent(0, "Transfer-Encoding") &&
+         !sent(0, "Content-Length"));
+
+  http.end();
+  reset({"HTTP/1.1 302 Found\r\nLocation: https://foreign.example/\r\nContent-Length: 0\r\n\r\n", ok});
+  assert(http.begin(owned));
+  http.setFollowRedirects(2);
+  assert(http.GET() == 302);
+  assert(FakeNet::requests().size() == 1);
+
+  http.end();
+  reset({"HTTP/1.1 302 Found\r\nLocation: https://other.dangerhuss.com/\r\nContent-Length: 0\r\n\r\n", ok});
+  assert(http.begin(owned));
+  http.addHeader("CF-Access-Client-Secret", "fixture-secret");
+  assert(http.GET() == 200);
+  assert(FakeNet::requests().size() == 2 && FakeNet::hosts().size() == 2);
+  assert(sent(0, "fixture-secret") && !sent(1, "fixture-secret"));
+}
+
+constexpr uint32_t ipv4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return (a << 24) | (b << 16) | (c << 8) | d; }
+
+void testPublicIpv4Policy() {
+  using readerEgress::isOnLocalSubnet;
+  using readerEgress::isPublicIpv4;
+  static_assert(isPublicIpv4(ipv4(104, 16, 42, 1)));
+  static_assert(isPublicIpv4(ipv4(172, 64, 42, 1)));
+  static_assert(!isPublicIpv4(ipv4(0, 0, 0, 0)));
+  static_assert(!isPublicIpv4(ipv4(10, 100, 1, 1)));
+  static_assert(!isPublicIpv4(ipv4(100, 127, 255, 255)));
+  static_assert(isPublicIpv4(ipv4(100, 128, 0, 0)));
+  static_assert(!isPublicIpv4(ipv4(127, 100, 1, 1)));
+  static_assert(!isPublicIpv4(ipv4(169, 254, 100, 1)));
+  static_assert(!isPublicIpv4(ipv4(172, 31, 255, 255)));
+  static_assert(isPublicIpv4(ipv4(172, 32, 0, 0)));
+  static_assert(!isPublicIpv4(ipv4(192, 0, 2, 1)));
+  static_assert(!isPublicIpv4(ipv4(192, 168, 1, 1)));
+  static_assert(!isPublicIpv4(ipv4(198, 19, 255, 255)));
+  static_assert(!isPublicIpv4(ipv4(198, 51, 100, 1)));
+  static_assert(!isPublicIpv4(ipv4(203, 0, 113, 1)));
+  static_assert(!isPublicIpv4(ipv4(224, 0, 0, 1)));
+  static_assert(!isPublicIpv4(ipv4(255, 255, 255, 255)));
+  static_assert(isOnLocalSubnet(ipv4(104, 16, 1, 2), ipv4(104, 16, 1, 1), ipv4(255, 255, 255, 0)));
+  static_assert(!isOnLocalSubnet(ipv4(104, 16, 42, 1), ipv4(104, 16, 1, 1), ipv4(255, 255, 255, 0)));
 }
 
 }  // namespace
 
 int main() {
   testExactOriginPolicy();
+  testSharedHttpPolicy();
+  testPublicIpv4Policy();
   testRestartAndSameOriginRedirect();
   testIncompleteAndCanceledDownloads();
   testRequiresVerifiableResponseFraming();

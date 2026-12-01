@@ -42,7 +42,7 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
  private:
   std::string username;
   std::string password;
-  std::string serverUrl;                                            // Custom sync server URL (empty = default)
+  std::string serverUrl;                                            // Sync server URL (empty when unset)
   DocumentMatchMethod matchMethod = DocumentMatchMethod::FILENAME;  // Default to filename for compatibility
   bool sendMetadata = true;                                         // Send document metadata with progress sync
   bool syncClippings = false;                                       // Opt-in crosspoint-sync extension
@@ -85,7 +85,7 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   void setServerUrl(const std::string& url);
   const std::string& getServerUrl() const { return serverUrl; }
 
-  // Get base URL for API calls (with http:// normalization if no protocol, falls back to default)
+  // Get the configured API base URL, assuming HTTPS when the scheme is omitted.
   std::string getBaseUrl() const;
 
   // Server protocol/capability profile.

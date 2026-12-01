@@ -7,6 +7,12 @@ namespace {
 using UrlUtils::isForeignHost;
 using UrlUtils::resolveServerPath;
 
+TEST(EnsureProtocol, UsesHttpsForSavedCatalogHosts) {
+  EXPECT_EQ(UrlUtils::ensureProtocol("crusty.dangerhuss.com/opds"), "https://crusty.dangerhuss.com/opds");
+  EXPECT_EQ(UrlUtils::buildUrl("crusty.dangerhuss.com/opds", "/books"), "https://crusty.dangerhuss.com/books");
+  EXPECT_EQ(UrlUtils::ensureProtocol("http://crusty.dangerhuss.com/opds"), "http://crusty.dangerhuss.com/opds");
+}
+
 std::string resolved(std::string path, const std::string& requestUrl) {
   resolveServerPath(path, requestUrl);
   return path;
