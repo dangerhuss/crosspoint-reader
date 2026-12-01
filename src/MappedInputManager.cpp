@@ -453,12 +453,32 @@ bool MappedInputManager::injectRemoteClick(const RemoteButton button) {
   return remoteInput.click(button);
 }
 
+bool MappedInputManager::matchesRemoteClick(const Button button) const {
+  switch (remoteInput.button) {
+    case RemoteButton::None:
+      return false;
+    case RemoteButton::Confirm:
+      return button == Button::Confirm;
+    case RemoteButton::Back:
+      return button == Button::Back;
+    case RemoteButton::Next:
+      return button == Button::NavNext || button == Button::Right;
+    case RemoteButton::Previous:
+      return button == Button::NavPrevious || button == Button::Left;
+    case RemoteButton::Up:
+      return button == Button::NavPrevious || button == Button::Up || button == Button::ScreenUp;
+    case RemoteButton::Down:
+      return button == Button::NavNext || button == Button::Down || button == Button::ScreenDown;
+    case RemoteButton::Left:
+      return button == Button::NavPrevious || button == Button::Left || button == Button::ScreenLeft;
+    case RemoteButton::Right:
+      return button == Button::NavNext || button == Button::Right || button == Button::ScreenRight;
+  }
+  return false;
+}
+
 bool MappedInputManager::wasPressed(const Button button) const {
-  if (button == Button::Confirm && remoteInput.button == RemoteButton::Confirm) return true;
-  if (button == Button::Back && remoteInput.button == RemoteButton::Back) return true;
-  if ((button == Button::NavNext || button == Button::Right) && remoteInput.button == RemoteButton::Next) return true;
-  if ((button == Button::NavPrevious || button == Button::Left) && remoteInput.button == RemoteButton::Previous)
-    return true;
+  if (matchesRemoteClick(button)) return true;
   if (button == Button::Confirm && homeAction == HomeButtonAction::Confirm) return true;
   if (button == Button::Back && wasBackGesture()) return true;
 #if FREEINK_CAP_TOUCH
@@ -472,11 +492,7 @@ bool MappedInputManager::wasReleased(const Button button) const {
       SETTINGS.doublePwrBtn != CrossPointSettings::IGNORE) {
     return false;  // Classified clicks are dispatched once through homeAction.
   }
-  if (button == Button::Confirm && remoteInput.button == RemoteButton::Confirm) return true;
-  if (button == Button::Back && remoteInput.button == RemoteButton::Back) return true;
-  if ((button == Button::NavNext || button == Button::Right) && remoteInput.button == RemoteButton::Next) return true;
-  if ((button == Button::NavPrevious || button == Button::Left) && remoteInput.button == RemoteButton::Previous)
-    return true;
+  if (matchesRemoteClick(button)) return true;
   if (button == Button::Confirm && homeAction == HomeButtonAction::Confirm) return true;
   if (button == Button::Back && wasBackGesture()) return true;
 #if FREEINK_CAP_TOUCH

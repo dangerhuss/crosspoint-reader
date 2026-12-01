@@ -12,6 +12,7 @@
 
 #include "GfxRenderer.h"
 #include "MappedInputManager.h"
+#include "platform/UsbReaderControl.h"
 #include "settings/SettingsSection.h"
 #include "util/ScreenshotInfo.h"
 
@@ -54,6 +55,11 @@ class ActivityManager {
   TaskHandle_t renderTaskHandle = nullptr;
   static void renderTaskTrampoline(void* param);
   [[noreturn]] virtual void renderTaskLoop();
+  void notifyRenderTask();
+#if CRUSTY_USB_READER_CONTROL
+  std::atomic<uint32_t> renderRequested{0};
+  std::atomic<uint32_t> renderCompleted{0};
+#endif
 
   // Set by requestUpdateAndWait(); read and cleared by the render task after render completes.
   // Note: only one waiting task is supported at a time
@@ -115,6 +121,11 @@ class ActivityManager {
   bool isForegroundReader() const;
   bool isRemoteReaderContext() const;
   bool remoteClick(RemoteButton button);
+#if CRUSTY_USB_READER_CONTROL
+  bool usbMenuClick(RemoteButton button);
+  // Call while holding the render lock to read or interact with the current frame.
+  bool foregroundFrameReady() const;
+#endif
   // Home is in front and has painted a frame of its own (not one left from the screen before).
   bool isForegroundHomeShown() const;
   uint32_t visit() const { return screenVisit; }

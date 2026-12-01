@@ -98,7 +98,19 @@ int main() {
       Mapping{RemoteButton::Next, Button::NavNext, Button::NavPrevious},
       Mapping{RemoteButton::Next, Button::Right, Button::Left},
       Mapping{RemoteButton::Previous, Button::NavPrevious, Button::NavNext},
-      Mapping{RemoteButton::Previous, Button::Left, Button::Right}}) {
+      Mapping{RemoteButton::Previous, Button::Left, Button::Right},
+      Mapping{RemoteButton::Up, Button::Up, Button::Down},
+      Mapping{RemoteButton::Up, Button::ScreenUp, Button::ScreenDown},
+      Mapping{RemoteButton::Up, Button::NavPrevious, Button::NavNext},
+      Mapping{RemoteButton::Down, Button::Down, Button::Up},
+      Mapping{RemoteButton::Down, Button::ScreenDown, Button::ScreenUp},
+      Mapping{RemoteButton::Down, Button::NavNext, Button::NavPrevious},
+      Mapping{RemoteButton::Left, Button::Left, Button::Right},
+      Mapping{RemoteButton::Left, Button::ScreenLeft, Button::ScreenRight},
+      Mapping{RemoteButton::Left, Button::NavPrevious, Button::NavNext},
+      Mapping{RemoteButton::Right, Button::Right, Button::Left},
+      Mapping{RemoteButton::Right, Button::ScreenRight, Button::ScreenLeft},
+      Mapping{RemoteButton::Right, Button::NavNext, Button::NavPrevious}}) {
     const auto remote = mapping.remote;
     const auto button = mapping.button;
     const auto other = mapping.other;
@@ -223,6 +235,9 @@ int main() {
 """
 harness = harness.replace("POWER_ACTIONS", power_actions)
 manager_source = (ROOT / "src/activities/ActivityManager.cpp").read_text()
+usb_menu = "bool ActivityManager::foregroundFrameReady()" + manager_source.split(
+    "bool ActivityManager::foregroundFrameReady()", 1
+)[1].split("#endif", 1)[0]
 remote_turn = "bool ActivityManager::remoteTurn(" + manager_source.split(
     "bool ActivityManager::remoteTurn(", 1
 )[1].split("bool ActivityManager::handleForcedRefresh()", 1)[0]
@@ -230,7 +245,13 @@ harness = harness.replace("int main() {", r"""
 #include <atomic>
 #include <memory>
 #include "activities/reader/RemoteTurnGate.h"
-struct RenderLock { static bool peek() { return false; } };
+struct RenderLock {
+  enum class Mode { Try };
+  explicit RenderLock(Mode) {}
+  static inline bool busy = false;
+  static bool peek() { return busy; }
+  bool ownsLock() const { return !busy; }
+};
 struct ReaderActivity {
   std::atomic<bool> pageRendered{true};
   bool menu = false;
@@ -243,13 +264,51 @@ struct ActivityManager {
   MappedInputManager& mappedInput;
   std::unique_ptr<ReaderActivity> currentActivity = std::make_unique<ReaderActivity>();
   bool context = true, foregroundReader = true;
+  bool exclusiveStorage = false;
+  enum class PendingAction { None, Push };
+  PendingAction pendingAction = PendingAction::None;
+  uint32_t screenVisit = 1;
+  std::atomic<uint32_t> paintedVisit{1}, renderCompleted{0}, renderRequested{0};
+  std::atomic<bool> requestedUpdate{false};
+  bool requiresExclusiveStorageLoop() const { return exclusiveStorage; }
   bool isRemoteReaderContext() const { return context; }
   bool isForegroundReader() const { return foregroundReader; }
   bool remoteClick(RemoteButton button) { return mappedInput.injectRemoteClick(button); }
+  bool usbMenuClick(RemoteButton button);
+  bool foregroundFrameReady() const;
   void requestUpdate() {}
-  bool remoteTurn(bool forward, bool chapter);
+  bool remoteTurn(bool forward, bool chapter, bool allowOverlayInput = true);
 };
-""" + remote_turn + r"""
+""" + usb_menu + remote_turn + r"""
+void checkUsbMenu(MappedInputManager& input) {
+  ActivityManager manager{input};
+  manager.context = false;  // ordinary menu, outside BLE's reader context
+  constexpr auto button = RemoteButton::Down;
+  input.update();
+  manager.renderRequested = 1;  // queued redraw on the same visit
+  assert(!manager.usbMenuClick(button));
+  manager.renderCompleted = 1;
+  manager.requestedUpdate = true;
+  assert(!manager.usbMenuClick(button));
+  manager.requestedUpdate = false;
+  RenderLock::busy = true;
+  assert(!manager.usbMenuClick(button));
+  RenderLock::busy = false;
+  manager.pendingAction = ActivityManager::PendingAction::Push;
+  assert(!manager.usbMenuClick(button));
+  manager.pendingAction = ActivityManager::PendingAction::None;
+  manager.screenVisit = 2;
+  assert(!manager.usbMenuClick(button));
+  manager.paintedVisit = 2;
+  manager.exclusiveStorage = true;
+  assert(!manager.usbMenuClick(button));
+  manager.exclusiveStorage = false;
+  assert(!input.hasRemoteClick());
+  assert(manager.usbMenuClick(button));
+  assert(input.hasRemoteClick());
+  input.update();
+}
+
 void checkRouting(MappedInputManager& input) {
   ActivityManager manager{input};
   input.update();
@@ -275,7 +334,7 @@ void checkRouting(MappedInputManager& input) {
 }
 int main() {
 """)
-harness = harness.replace("  using Button =", "  checkRouting(input);\n  using Button =")
+harness = harness.replace("  using Button =", "  checkRouting(input);\n  checkUsbMenu(input);\n  using Button =")
 # Remote dispatch must work on both the button board and X4 Pro with click classification enabled.
 harness = harness.replace("int main() {", "void checkRemoteButtons() {")
 picker = (ROOT / "src/activities/reader/EpubReaderFootnoteSelectActivity.cpp").read_text()

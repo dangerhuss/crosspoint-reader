@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <BlePageTurner.h>
 #include <BoardConfig.h>
+#include <CredentialIntegrity.h>
 #include <Epub.h>
 #include <FontCacheManager.h>
 #include <FontDecompressor.h>
@@ -36,6 +37,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstring>
+#include <iterator>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -55,6 +57,7 @@
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "platform/UsbReaderControl.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
@@ -674,11 +677,6 @@ void setupDisplayAndFonts(bool seamless = false) {
   LOG_DBG("MAIN", "Fonts setup");
 }
 
-#if defined(CROSSPOINT_WAIT_FOR_USB_SERIAL) && LOG_SERIAL_HAS_TX_TIMEOUT && \
-    (FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_PICCO)
-#define CRUSTY_USB_READER_CONTROL 1
-#endif
-
 static bool usbControlHostConnected() {
 #if CRUSTY_USB_READER_CONTROL
   return logSerial.isPlugged();
@@ -1010,6 +1008,50 @@ static bool handleUsbReaderCommand(std::string_view command) {
     logSerial.printf("USB_READER:%.*s %s\n", static_cast<int>(request.size()), request.data(), message);
   };
   command.remove_prefix(requestSize + 1);
+  constexpr std::string_view keyPrefix = "KEY ";
+  if (command.starts_with(keyPrefix)) {
+    constexpr std::pair<std::string_view, RemoteButton> keys[] = {
+        {"UP", RemoteButton::Up},       {"DOWN", RemoteButton::Down},       {"LEFT", RemoteButton::Left},
+        {"RIGHT", RemoteButton::Right}, {"CONFIRM", RemoteButton::Confirm}, {"BACK", RemoteButton::Back},
+    };
+    const auto key = command.substr(keyPrefix.size());
+    const auto match =
+        std::find_if(std::begin(keys), std::end(keys), [key](const auto& entry) { return entry.first == key; });
+    if (match == std::end(keys)) {
+      reply("ERROR invalid key");
+      return false;
+    }
+    float touchX = 0;
+    float touchY = 0;
+    if (gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.rawInputActive() || gpio.wasHomeKeyPressed() ||
+        gpio.wasTouchActivity() || gpio.isTouchHeldAt(touchX, touchY) ||
+        mappedInputManager.homeButtonAction() != HomeButtonAction::Ignore || mappedInputManager.powerSleepClick() ||
+        mappedInputManager.wasPowerReleaseConsumed()) {
+      reply("ERROR local input active");
+      return false;
+    }
+    const bool accepted = activityManager.usbMenuClick(match->second);
+    reply(accepted ? "OK key" : "ERROR screen busy");
+    return accepted;
+  }
+
+  if (command == "FRAME") {
+    RenderLock lock(RenderLock::Mode::Try);
+    const auto* frame = lock.ownsLock() && activityManager.foregroundFrameReady() ? renderer.getFrameBuffer() : nullptr;
+    if (!frame) {
+      reply("ERROR screen busy");
+      return false;
+    }
+    HalPowerManager::Lock powerLock;
+    const auto size = renderer.getBufferSize();
+    const auto checksum = credential_integrity::crc32({reinterpret_cast<const char*>(frame), size});
+    logSerial.printf("USB_READER:%.*s FRAME %zu %08lx\n", static_cast<int>(request.size()), request.data(), size,
+                     static_cast<unsigned long>(checksum));
+    const bool written = logSerial.write(frame, size) == size;
+    reply(written ? "FRAME_END" : "ERROR incomplete frame");
+    return false;
+  }
+
   if (command == "GET") {
     printUsbReaderSettings(request);
     return true;
