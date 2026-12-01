@@ -90,6 +90,10 @@ if (parsedSize != fileSize) {
 
 ## `section.bin`
 
+### Version 78
+
+The header adds a byte for `minParagraphLines` immediately after `paragraphIndentSpaces`. Completed and partial section caches must match the selected page-break rule (1 or 2).
+
 ### Version 77
 
 The header gains a `publisherFonts` byte after `wordSpacingPercent` (0 off, 1 ignore

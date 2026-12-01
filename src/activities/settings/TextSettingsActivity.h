@@ -36,6 +36,7 @@ class TextSettingsActivity final : public UiTabListActivity {
     CharacterSpacing,
     ParaSpacing,
     ParaIndentation,
+    MinParagraphLines,
     Alignment,
     ScreenMargin,
     Count

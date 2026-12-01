@@ -19,6 +19,7 @@ struct ReaderRenderSpec {
   float lineCompression = 1.0f;  // Multiplier of font size in pixels, independent of advanceY.
   bool extraParagraphSpacing = false;
   uint8_t paragraphIndentSpaces = 2;
+  uint8_t minParagraphLines = 2;
   int8_t characterSpacing = 0;
   uint8_t wordSpacingPercent = 100;
   uint8_t paragraphAlignment = 0;
@@ -55,5 +56,7 @@ inline uint32_t readerRenderSpecSignature(const ReaderRenderSpec& spec) {
   mix(spec.imageRendering);
   mix(spec.focusReadingEnabled);
   mix(static_cast<uint8_t>(spec.publisherFonts));
+  // Preserve existing clipping anchors for the original two-line rule.
+  if (spec.minParagraphLines != 2) mix(spec.minParagraphLines);
   return signature == 0 ? 1 : signature;
 }

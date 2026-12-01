@@ -1952,12 +1952,40 @@ TEST_F(ChapterWidowOrphanTest, LoneLastLineTakesALineAlong) {
   EXPECT_EQ(firstOnNext.yPos, 0);
 }
 
+TEST_F(ChapterWidowOrphanTest, OneLineMinimumAllowsLoneFirstLine) {
+  parser.setMinParagraphLines(1);
+  paragraph(13 * 4);
+  paragraph(13 * 3);
+  ASSERT_GE(pages.size(), 1u);
+  EXPECT_EQ(linesOnPage(0), 5u);
+}
+
+TEST_F(ChapterWidowOrphanTest, OneLineMinimumAllowsLoneLastLine) {
+  parser.setMinParagraphLines(1);
+  paragraph(13 * 5 + 3);
+  ASSERT_GE(pages.size(), 1u);
+  EXPECT_EQ(linesOnPage(0), 5u);
+}
+
 TEST_F(ChapterWidowOrphanTest, HeadingMovesWithTheParagraphAfterIt) {
   paragraph(13 * 4);  // four lines
   open("h2", nullptr);
   text("Heading");
   close("h2");        // fits as the page's fifth line
   paragraph(13 * 3);  // cannot start on this page
+  ASSERT_GE(pages.size(), 1u);
+  EXPECT_EQ(linesOnPage(0), 4u);
+  const auto& first = *static_cast<const PageLine&>(*parser.currentPage->elements.front()).getBlock();
+  EXPECT_STREQ(first.wordText(0), "Heading");
+}
+
+TEST_F(ChapterWidowOrphanTest, OneLineMinimumKeepsHeadingWithFollowingText) {
+  parser.setMinParagraphLines(1);
+  paragraph(13 * 4);
+  open("h2", nullptr);
+  text("Heading");
+  close("h2");
+  paragraph(13 * 3);
   ASSERT_GE(pages.size(), 1u);
   EXPECT_EQ(linesOnPage(0), 4u);
   const auto& first = *static_cast<const PageLine&>(*parser.currentPage->elements.front()).getBlock();
