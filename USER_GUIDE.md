@@ -305,6 +305,8 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
   - "ON" - Vertical space will be added between paragraphs in Reading Mode
   - "OFF" - Paragraphs will not have vertical space added, but will have first-line indentation
 
+- **Min. Lines at Page Break** (Reader → Text Settings → Layout) controls how paragraphs split across pages. The default of 2 keeps at least two lines together when possible. Select 1 to allow a single line at the top or bottom of a page and reduce unused space. Headings still stay with the following text when possible.
+
 - **Dictionary**: Select the StarDict dictionary used for word lookups while reading, or "None" to disable lookups. *(Only shown when at least one dictionary folder exists under `/dictionaries/` on the SD card — see [docs/dictionary.md](docs/dictionary.md) for setup and usage.)*
 
 - **Text Anti-Aliasing**: Whether to show smooth grey edges (anti-aliasing) on text in reading mode. Note this slows down page turns slightly.

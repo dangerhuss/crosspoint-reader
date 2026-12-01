@@ -309,6 +309,15 @@ TEST(ClippingHighlight, LegacySignatureIncludesCharacterAndWordSpacing) {
   EXPECT_NE(readerRenderSpecSignature(spec), original);
 }
 
+TEST(ClippingHighlight, ParagraphBreakRuleUsesDistinctLayoutSignature) {
+  ReaderRenderSpec spec;
+  const auto original = readerRenderSpecSignature(spec);
+  spec.minParagraphLines = 1;
+  EXPECT_NE(readerRenderSpecSignature(spec), original);
+  spec.minParagraphLines = 2;
+  EXPECT_EQ(readerRenderSpecSignature(spec), original);
+}
+
 TEST(ClippingHighlight, LegacySignatureIncludesPublisherFontMode) {
   ReaderRenderSpec spec;
   const auto off = readerRenderSpecSignature(spec);
