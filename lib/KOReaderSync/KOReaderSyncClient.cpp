@@ -1,6 +1,7 @@
 #include "KOReaderSyncClient.h"
 
 #include <ArduinoJson.h>
+#include <BoardConfig.h>
 #include <HalMemory.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
@@ -8,6 +9,18 @@
 #include <string>
 
 #include "KOReaderCredentialStore.h"
+#include "KOReaderSyncHeaders.h"
+
+#define CROSSPOINT_SYNC_READER_IDENTITY \
+  (FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_PICCO)
+
+#if CROSSPOINT_SYNC_READER_IDENTITY
+#include <esp_mac.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <string_view>
+#endif
 
 int KOReaderSyncClient::lastHttpCode = 0;
 
@@ -36,9 +49,68 @@ void applyAuthHeaders(freeink::SecureHttpClient& http) {
 // KOSync credentials yet.
 void applyCustomHeaders(freeink::SecureHttpClient& http) {
   for (const auto& header : KOREADER_STORE.getCustomHeaders()) {
-    if (!header.name.empty()) http.addHeader(header.name, header.value);
+    if (koReaderSyncHeaders::canSendCustomHeader(header.name, header.value)) {
+      http.addHeader(header.name, header.value);
+    }
   }
 }
+
+#if CROSSPOINT_SYNC_READER_IDENTITY
+constexpr char OWNED_SYNC_BASE[] = "https://crusty.dangerhuss.com/sync";
+constexpr char LOWER_HEX[] = "0123456789abcdef";
+constexpr std::string_view VERSION_PUNCTUATION = "._+~/-";
+constexpr std::string_view VERSION_INITIAL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+const char* syncBoard() {
+  switch (BoardConfig::ACTIVE.board) {
+    case BoardConfig::Board::XteinkX3:
+    case BoardConfig::Board::XteinkX3Uc8279:
+      return "x3";
+    case BoardConfig::Board::XteinkX4Classic:
+      return "x4c";
+    case BoardConfig::Board::XteinkX4Pro:
+      return "x4pro";
+    case BoardConfig::Board::Picco:
+      return "picco";
+    default:
+      return nullptr;
+  }
+}
+
+bool isProgressDocument(const std::string& document) {
+  return (document.size() == 32 || document.size() == 64) && document.find_first_not_of(LOWER_HEX) == std::string::npos;
+}
+
+void applyProgressIdentity(freeink::SecureHttpClient& http) {
+  const char* board = syncBoard();
+  if (!board) return;
+
+  uint8_t mac[6];
+  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK || (mac[0] & 1) != 0 ||
+      std::all_of(mac, mac + sizeof(mac), [](uint8_t byte) { return byte == 0; })) {
+    LOG_DBG("KOSync", "Station identity unavailable");
+    return;
+  }
+
+  char macHex[13];
+  snprintf(macHex, sizeof(macHex), "%02x%02x%02x%02x%02x%02x", unsigned(mac[0]), unsigned(mac[1]), unsigned(mac[2]),
+           unsigned(mac[3]), unsigned(mac[4]), unsigned(mac[5]));
+  http.addHeader(koReaderSyncHeaders::MAC, macHex);
+  http.addHeader(koReaderSyncHeaders::BOARD, board);
+
+  constexpr std::string_view version = CROSSPOINT_VERSION;
+  if (version.empty() || version.size() > 64 || VERSION_INITIAL.find(version.front()) == std::string_view::npos) {
+    return;
+  }
+  if (std::all_of(version.begin() + 1, version.end(), [](char c) {
+        return VERSION_INITIAL.find(c) != std::string_view::npos ||
+               VERSION_PUNCTUATION.find(c) != std::string_view::npos;
+      })) {
+    http.addHeader(koReaderSyncHeaders::FIRMWARE, CROSSPOINT_VERSION);
+  }
+}
+
+#endif
 
 // True when free heap is too low to risk a TLS handshake.
 bool insufficientHeap() {
@@ -131,8 +203,11 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
     return NO_CREDENTIALS;
   }
 
-  const std::string url =
-      KOREADER_STORE.getBaseUrl() + "/syncs/progress/" + documentHash + "?position_kinds=locator,percentage";
+  std::string url = KOREADER_STORE.getBaseUrl();
+#if CROSSPOINT_SYNC_READER_IDENTITY
+  const bool sendIdentity = url == OWNED_SYNC_BASE && isProgressDocument(documentHash);
+#endif
+  url.append("/syncs/progress/").append(documentHash).append("?position_kinds=locator,percentage");
   LOG_DBG("KOSync", "Getting progress: %s (heap: %u)", url.c_str(), (unsigned)ESP.getFreeHeap());
   if (insufficientHeap()) return LOW_MEMORY;
 
@@ -143,6 +218,9 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
   }
   applyCustomHeaders(http);
   applyAuthHeaders(http);
+#if CROSSPOINT_SYNC_READER_IDENTITY
+  if (sendIdentity) applyProgressIdentity(http);
+#endif
   const int httpCode = http.GET();
   lastHttpCode = httpCode;
 
@@ -215,7 +293,11 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
     return NO_CREDENTIALS;
   }
 
-  const std::string url = KOREADER_STORE.getBaseUrl() + "/syncs/progress";
+  std::string url = KOREADER_STORE.getBaseUrl();
+#if CROSSPOINT_SYNC_READER_IDENTITY
+  const bool sendIdentity = url == OWNED_SYNC_BASE;
+#endif
+  url.append("/syncs/progress");
   LOG_DBG("KOSync", "Updating progress: %s (heap: %u)", url.c_str(), (unsigned)ESP.getFreeHeap());
   if (insufficientHeap()) return LOW_MEMORY;
 
@@ -277,6 +359,9 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
   applyCustomHeaders(http);
   applyAuthHeaders(http);
   http.addHeader("Content-Type", "application/json");
+#if CROSSPOINT_SYNC_READER_IDENTITY
+  if (sendIdentity) applyProgressIdentity(http);
+#endif
   const int httpCode = http.sendRequest("PUT", body);
   http.end();
   lastHttpCode = httpCode;

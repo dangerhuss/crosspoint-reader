@@ -3,6 +3,7 @@
 #include <BuildScratch.h>
 #include <HalMemory.h>
 #include <KOReaderCredentialStore.h>
+#include <KOReaderSyncHeaders.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <strings.h>
@@ -72,7 +73,7 @@ bool SyncRequest::transfer(const std::string& url, const char* method, const siz
   // addHeader() appends, so a configured Authorization header replaces Basic auth instead of duplicating it.
   bool customAuthorization = false;
   for (const auto& header : KOREADER_STORE.getCustomHeaders()) {
-    if (header.name.empty()) continue;
+    if (!koReaderSyncHeaders::canSendCustomHeader(header.name, header.value)) continue;
     http->addHeader(header.name, header.value);
     if (strcasecmp(header.name.c_str(), "Authorization") == 0) customAuthorization = true;
   }

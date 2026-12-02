@@ -94,7 +94,14 @@ bool hasHeader(const fake::Headers& headers, const std::string& name, const std:
 // Every clipping request sends one Authorization header: the configured one, else the Basic auth of progress sync.
 void everyRequestSendsAuthHeaders(const SyncCredentials::Header& custom, const std::string& authorization) {
   reset();
+  const std::vector<SyncCredentials::Header> blocked = {
+      {"x-crusty-sync-mac", "020000000001"},
+      {"X-CRUSTY-SYNC-BOARD", "x3"},
+      {"x-Crusty-sync-Firmware", "1.0.0"},
+      {"X-Example", "value\r\nX-Crusty-Sync-Board: x3"},
+  };
   syncCredentials.customHeaders = {custom};
+  syncCredentials.customHeaders.insert(syncCredentials.customHeaders.end(), blocked.begin(), blocked.end());
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_IDF_TARGET_ESP32S3
   fake::syncHeap = 100000;
 #endif
@@ -115,6 +122,7 @@ void everyRequestSendsAuthHeaders(const SyncCredentials::Header& custom, const s
     assert(hasHeader(headers, "x-auth-user", "reader"));
     assert(hasHeader(headers, "x-auth-key", "key"));
     if (!custom.name.empty()) assert(hasHeader(headers, custom.name, custom.value));
+    for (const auto& header : blocked) assert(!hasHeader(headers, header.name, header.value));
     std::vector<std::string> values;
     for (const auto& [name, value] : headers) {
       if (strcasecmp(name.c_str(), "Authorization") == 0) values.push_back(value);

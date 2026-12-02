@@ -461,6 +461,8 @@ Set **Sync Server URL** to your sync server’s Cloudflare Tunnel subdomain. You
 
 **Send Metadata** remains the privacy switch for bibliographic data. Turn it off if you want to sync progress without sending title, author, ISBN/ASIN, or series information.
 
+On X3, X4 Classic, X4 Pro, and Picco, progress requests to `https://crusty.dangerhuss.com/sync` include the reader's Wi-Fi station MAC address and board model for per-reader sync monitoring. They also include the firmware version when available. The existing **Send Metadata** setting controls book details only.
+
 Accounts belong to the server that issued them. Enter that server’s username and password under **Settings → Connectivity → CrossPoint Sync**. Choose its **Server Type** and run **Authenticate**. Use **Sign Up** if that server allows new accounts.
 
 ##### Self-hosted KOReader Sync (Docker Compose)
