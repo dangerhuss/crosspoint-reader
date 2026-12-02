@@ -58,6 +58,18 @@ struct Enrollment {
   void clearToken();
 };
 
+struct PairingRequest {
+  char origin[33] = {};
+  char card[33] = {};
+  char consent[33] = {};
+  char tokenHash[65] = {};
+};
+
+enum class PairingReply { Accepted, Retired };
+
+bool preparePairing(const Status& expected, PairingRequest& request, const std::function<bool()>& shouldAbort = {});
+PairingResult finishPairing(const PairingRequest& request, PairingReply reply);
+
 enum class RemoteDisposition { Accepted, Quarantined, Unknown };
 
 RemoteDisposition classifyRemoteReply(int status, std::string_view expectedId, std::string_view recordId,

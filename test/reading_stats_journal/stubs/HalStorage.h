@@ -57,6 +57,14 @@ inline class StorageMock {
     return HalFile(path, files[path]);
   }
   bool exists(const char* path) { return files.count(path); }
+  bool remove(const char* path) { return files.erase(path) != 0; }
+  bool rename(const char* from, const char* to) {
+    if (!exists(from) || exists(to)) return false;
+    auto file = files.extract(from);
+    file.key() = to;
+    files.insert(std::move(file));
+    return true;
+  }
   bool ensureDirectoryExists(const char*) { return true; }
   void writeText(const char* path, const std::string& text) { files[path] = {text.begin(), text.end()}; }
 } Storage;

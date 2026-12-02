@@ -30,6 +30,9 @@ using namespace internal;
 constexpr char JOURNAL[] = "/.crosspoint/reading-visits.v2";
 constexpr const char* STATE_FILES[] = {"/.crosspoint/reading-state0.v2", "/.crosspoint/reading-state1.v2"};
 constexpr char ENROLLMENT[] = "/.crosspoint/reading-upload.conf";
+// ProtectedPaths covers both siblings using the enrollment prefix.
+constexpr char PAIRING[] = "/.crosspoint/reading-upload.conf.pair";
+constexpr char PAIRING_TEMP[] = "/.crosspoint/reading-upload.conf.pair.tmp";
 constexpr char PREFERENCES[] = "cpreadstats";
 constexpr uint32_t CAPACITY = 1024;
 constexpr uint32_t PHYSICAL_SLOTS = CAPACITY + 1;
@@ -306,14 +309,15 @@ bool parseId(const std::string_view text, Id& id) {
   return !isZero(id);
 }
 
-bool loadEnrollment(const State& state, Enrollment& enrollment, const bool includeToken) {
+bool loadEnrollment(const State& state, Enrollment& enrollment, const bool includeToken,
+                    const char* path = ENROLLMENT) {
   // The first four lines fit in 138 bytes including CRLF. The token line fits in 136.
   // Reuse the buffer to keep the whole enrollment and its bearer off the stack.
   struct EnrollmentText {
     char bytes[144];
     ~EnrollmentText() { mbedtls_platform_zeroize(bytes, sizeof(bytes)); }
   } text;
-  HalFile file = Storage.open(ENROLLMENT);
+  HalFile file = Storage.open(path);
   if (!file || file.isDirectory()) return false;
   const size_t fileLength = file.size();
   const size_t headerLength = std::min(fileLength, sizeof(text.bytes));
@@ -345,6 +349,67 @@ bool loadEnrollment(const State& state, Enrollment& enrollment, const bool inclu
     enrollment.token[token.size()] = '\0';
   }
   return true;
+}
+
+template <size_t Bytes>
+void formatHex(const uint8_t* data, char* out) {
+  for (size_t i = 0; i < Bytes; ++i) {
+    out[2 * i] = HEX_DIGITS[data[i] >> 4];
+    out[2 * i + 1] = HEX_DIGITS[data[i] & 15];
+  }
+  out[2 * Bytes] = '\0';
+}
+
+bool describePairing(const State& state, const Enrollment& candidate, PairingRequest& request) {
+  const std::string_view token(candidate.token);
+  if (token.size() != 64 || token.find_first_not_of(HEX_DIGITS) != std::string_view::npos || candidate.bookLinkage)
+    return false;
+  formatId(state.origin, request.origin);
+  formatId(state.card, request.card);
+  formatId(candidate.consent, request.consent);
+  uint8_t digest[32];
+  const auto* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  const bool ok = md && mbedtls_md(md, reinterpret_cast<const uint8_t*>(token.data()), token.size(), digest) == 0;
+  if (ok) formatHex<32>(digest, request.tokenHash);
+  mbedtls_platform_zeroize(digest, sizeof(digest));
+  return ok;
+}
+
+bool stagePairing(const State& state, Enrollment& candidate, const std::function<bool()>& shouldAbort) {
+  struct CandidateText {
+    char bytes[224];
+    ~CandidateText() { mbedtls_platform_zeroize(bytes, sizeof(bytes)); }
+  };
+  // Release this buffer before connecting. It keeps the configuration off the activity stack.
+  const auto text = makeUniqueNoThrow<CandidateText>();
+  if (!text || (shouldAbort && shouldAbort())) return false;
+
+  // Pairing only reaches this point while the Wi-Fi radio is active for hardware entropy.
+  uint8_t random[16 + 32];
+  esp_fill_random(random, sizeof(random));
+  memcpy(candidate.consent.data(), random, candidate.consent.size());
+  char origin[33];
+  char card[33];
+  char consent[33];
+  formatId(state.origin, origin);
+  formatId(state.card, card);
+  formatId(candidate.consent, consent);
+  const int headerLength = snprintf(text->bytes, sizeof(text->bytes),
+                                    "origin=%s\ncard=%s\nconsent=%s\nbook_linkage=0\ntoken=", origin, card, consent);
+  constexpr size_t TOKEN_CHARS = 64;
+  const bool fits = headerLength > 0 && static_cast<size_t>(headerLength) + TOKEN_CHARS < sizeof(text->bytes);
+  if (fits) formatHex<32>(random + candidate.consent.size(), text->bytes + headerLength);
+  mbedtls_platform_zeroize(random, sizeof(random));
+  if (!fits || isZero(candidate.consent)) return false;
+  const size_t end = static_cast<size_t>(headerLength) + TOKEN_CHARS;
+  text->bytes[end] = '\n';
+
+  if (Storage.exists(PAIRING_TEMP) && !Storage.remove(PAIRING_TEMP)) return false;
+  HalFile file = Storage.open(PAIRING_TEMP, O_RDWR | O_CREAT);
+  if (!file) return false;
+  const bool written = file.write(text->bytes, end + 1) == end + 1;
+  if (!file.close() || !written) return false;
+  return loadEnrollment(state, candidate, false, PAIRING_TEMP) && Storage.rename(PAIRING_TEMP, PAIRING);
 }
 
 uint32_t remoteBookId(const std::string& bookPath) {
@@ -631,12 +696,45 @@ RemoteDisposition classifyRemoteReply(const int status, const std::string_view e
   return RemoteDisposition::Unknown;
 }
 
-void formatId(const Id& id, char (&out)[33]) {
-  for (size_t i = 0; i < id.size(); ++i) {
-    out[2 * i] = HEX_DIGITS[id[i] >> 4];
-    out[2 * i + 1] = HEX_DIGITS[id[i] & 15];
+void formatId(const Id& id, char (&out)[33]) { formatHex<16>(id.data(), out); }
+
+bool preparePairing(const Status& expected, PairingRequest& request, const std::function<bool()>& shouldAbort) {
+  std::lock_guard<std::mutex> guard(lock);
+  if (!readCapture() || Storage.exists(ENROLLMENT)) return false;
+
+  State state;
+  if (loadState(state, false) != LedgerStatus::Ready) return false;
+  char origin[33];
+  char card[33];
+  formatId(state.origin, origin);
+  formatId(state.card, card);
+  if (strcmp(origin, expected.origin) || strcmp(card, expected.cardId)) return false;
+
+  Enrollment candidate;
+  if (!Storage.exists(PAIRING) && !stagePairing(state, candidate, shouldAbort)) return false;
+  return loadEnrollment(state, candidate, true, PAIRING) && describePairing(state, candidate, request);
+}
+
+PairingResult finishPairing(const PairingRequest& request, const PairingReply reply) {
+  std::lock_guard<std::mutex> guard(lock);
+  if (!readCapture() || Storage.exists(ENROLLMENT)) return PairingResult::Unavailable;
+
+  State state;
+  Enrollment candidate;
+  PairingRequest current;
+  if (loadState(state, false) != LedgerStatus::Ready || !loadEnrollment(state, candidate, true, PAIRING) ||
+      !describePairing(state, candidate, current))
+    return PairingResult::StorageError;
+  if (strcmp(request.origin, current.origin) || strcmp(request.card, current.card) ||
+      strcmp(request.consent, current.consent) || strcmp(request.tokenHash, current.tokenHash))
+    return PairingResult::Unavailable;
+  switch (reply) {
+    case PairingReply::Accepted:
+      return Storage.rename(PAIRING, ENROLLMENT) ? PairingResult::Paired : PairingResult::StorageError;
+    case PairingReply::Retired:
+      return Storage.remove(PAIRING) ? PairingResult::Retired : PairingResult::StorageError;
   }
-  out[32] = '\0';
+  return PairingResult::Unavailable;
 }
 
 UploadResult nextPending(Record& row, Enrollment& enrollment) {

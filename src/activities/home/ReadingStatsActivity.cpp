@@ -13,6 +13,7 @@
 #include "components/UITheme.h"
 
 namespace fui = freeink::ui;
+using readingStats::PairingResult;
 using readingStats::UploadResult;
 
 namespace {
@@ -34,6 +35,27 @@ const char* uploadResultText(const UploadResult result) {
       return tr(STR_STATS_STORAGE_UNAVAILABLE);
     case UploadResult::Cancelled:
       return tr(STR_STATS_UPLOAD_CANCELLED);
+  }
+  return nullptr;
+}
+const char* pairingResultText(const PairingResult result) {
+  switch (result) {
+    case PairingResult::Paired:
+      return tr(STR_STATS_PAIR_DONE);
+    case PairingResult::Retired:
+      return tr(STR_STATS_PAIR_RETIRED);
+    case PairingResult::Unavailable:
+      return tr(STR_STATS_PAIR_UNAVAILABLE);
+    case PairingResult::Retry:
+      return tr(STR_STATS_PAIR_RETRY);
+    case PairingResult::NeedsApproval:
+      return tr(STR_STATS_PAIR_APPROVAL);
+    case PairingResult::Conflict:
+      return tr(STR_STATS_PAIR_CONFLICT);
+    case PairingResult::StorageError:
+      return tr(STR_STATS_STORAGE_UNAVAILABLE);
+    case PairingResult::Cancelled:
+      return tr(STR_STATS_PAIR_CANCELLED);
   }
   return nullptr;
 }
@@ -60,7 +82,7 @@ void ReadingStatsActivity::onExit() {
 }
 
 void ReadingStatsActivity::prepareForSleep() {
-  uploadQueued = false;
+  queuedAction = NetworkAction::None;
   restoreWifi();
 }
 
@@ -120,8 +142,8 @@ bool ReadingStatsActivity::handleButtons() {
 }
 
 bool ReadingStatsActivity::handleCustomInput() {
-  if (uploadQueued && !mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    runUpload();
+  if (queuedAction != NetworkAction::None && !mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    runNetworkAction();
     return true;
   }
   if (tabFor(tabIndex) != Tab::Setup && summaryState == SummaryState::Loading) advanceSummary();
@@ -129,7 +151,7 @@ bool ReadingStatsActivity::handleCustomInput() {
 }
 
 void ReadingStatsActivity::onBackButton() {
-  uploadQueued = false;
+  queuedAction = NetworkAction::None;
   restoreWifi();
   activityManager.goHome(HomeMenuItem::READING_STATS);
 }
@@ -186,7 +208,7 @@ void ReadingStatsActivity::activateIndex(const int index) {
     toggleCapture();
   } else if (index == static_cast<int>(SetupRow::Upload)) {
     app.clearTapFlash();
-    startUpload();
+    startNetworkAction();
   }
 }
 
@@ -252,7 +274,7 @@ void ReadingStatsActivity::provideSetupRow(const SetupRow row, fui::ListItem& it
       item.toggleChecked = status.captureEnabled;
       return;
     case SetupRow::Upload:
-      item.label = tr(STR_STATS_UPLOAD);
+      item.label = status.uploadEnrolled ? tr(STR_STATS_UPLOAD) : tr(STR_STATS_PAIR);
       item.subtitle = uploadFeedback          ? uploadFeedback
                       : status.uploadEnrolled ? tr(STR_STATS_UPLOAD_ENROLLED)
                                               : tr(STR_STATS_UPLOAD_UNPAIRED);
@@ -354,18 +376,28 @@ void ReadingStatsActivity::toggleCapture() {
     RenderLock lock(*this);
     status = currentStatus;
     captureFeedback = saved ? nullptr : tr(STR_STATS_CAPTURE_FAILED);
+    uploadFeedback = nullptr;
   }
   requestUpdate();
 }
 
-void ReadingStatsActivity::startUpload() {
+void ReadingStatsActivity::startNetworkAction() {
   const auto currentStatus = readingStats::status();
   if (!currentStatus.storageAvailable) return publishUploadFeedback(tr(STR_STATS_STORAGE_UNAVAILABLE));
-  if (!currentStatus.uploadEnrolled) return publishUploadFeedback(tr(STR_STATS_UPLOAD_UNPAIRED));
-  if (!currentStatus.pending) return publishUploadFeedback(tr(STR_STATS_UPLOAD_EMPTY));
+  if (!currentStatus.uploadEnrolled && !currentStatus.captureEnabled) {
+    return publishUploadFeedback(tr(STR_STATS_PAIR_CAPTURE));
+  }
+  if (currentStatus.uploadEnrolled && !currentStatus.pending) {
+    return publishUploadFeedback(tr(STR_STATS_UPLOAD_EMPTY));
+  }
+  const auto action = currentStatus.uploadEnrolled ? NetworkAction::Upload : NetworkAction::Pair;
+  {
+    RenderLock lock(*this);
+    status = currentStatus;
+  }
 
   if (WiFi.status() == WL_CONNECTED) {
-    uploadQueued = true;
+    queuedAction = action;
     return;
   }
 
@@ -376,27 +408,38 @@ void ReadingStatsActivity::startUpload() {
   auto selection = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
   if (!selection) {
     LOG_ERR("STAT", "OOM: Wi-Fi selection (%u bytes)", static_cast<unsigned>(sizeof(WifiSelectionActivity)));
-    return publishUploadFeedback(tr(STR_STATS_UPLOAD_RETRY));
+    return publishUploadFeedback(action == NetworkAction::Pair ? tr(STR_STATS_PAIR_RETRY) : tr(STR_STATS_UPLOAD_RETRY));
   }
 
   ownsWifi = true;
-  startActivityForResult(std::move(selection), [this](const ActivityResult& result) {
+  startActivityForResult(std::move(selection), [this, action](const ActivityResult& result) {
     if (result.isCancelled) {
       restoreWifi();
-      publishUploadFeedback(tr(STR_STATS_UPLOAD_CANCELLED));
+      publishUploadFeedback(action == NetworkAction::Pair ? tr(STR_STATS_PAIR_CANCELLED)
+                                                          : tr(STR_STATS_UPLOAD_CANCELLED));
       return;
     }
-    uploadQueued = true;
+    queuedAction = action;
   });
 }
 
-void ReadingStatsActivity::runUpload() {
-  uploadQueued = false;
-  publishUploadFeedback(tr(STR_STATS_UPLOADING));
-  requestUpdateAndWait();
-  const auto outcome = readingStats::uploadPending([] { return gpio.rawInputActive(); });
+void ReadingStatsActivity::runNetworkAction() {
+  const auto action = queuedAction;
+  queuedAction = NetworkAction::None;
+  const auto expected = status;
+  const auto cancel = [] { return gpio.rawInputActive(); };
+  const char* feedback;
+  if (action == NetworkAction::Pair) {
+    publishUploadFeedback(tr(STR_STATS_PAIRING));
+    requestUpdateAndWait();
+    feedback = pairingResultText(readingStats::pairUpload(expected, cancel));
+  } else {
+    publishUploadFeedback(tr(STR_STATS_UPLOADING));
+    requestUpdateAndWait();
+    feedback = uploadResultText(readingStats::uploadPending(cancel));
+  }
   restoreWifi();
-  publishUploadFeedback(uploadResultText(outcome));
+  publishUploadFeedback(feedback);
 }
 
 void ReadingStatsActivity::restoreWifi() {

@@ -268,3 +268,91 @@ TEST(ReadingStatsJournal, OnlyBoundRemoteDispositionsRetirePendingRecords) {
   ASSERT_EQ(internal::nextPending(row, enrollment), UploadResult::Uploaded);
   EXPECT_EQ(row.sequence, 3u);
 }
+
+TEST(ReadingStatsJournal, PairingPreservesPendingCredentialsAndOnlyEnrollsNewVisits) {
+  constexpr char STAGED[] = "/.crosspoint/reading-upload.conf.pair";
+  constexpr char TEMP[] = "/.crosspoint/reading-upload.conf.pair.tmp";
+  today = TEST_DAY;
+  Storage.files.clear();
+  ASSERT_TRUE(setCaptureEnabled(true));
+  const auto reader = status();
+  ASSERT_TRUE(appendVisit(visit(20000), BOOK));
+  Storage.writeText("/A.epub.reading-id", "42\n");
+
+  internal::PairingRequest first;
+  internal::PairingRequest retry;
+  shortWritePath = TEMP;
+  shortWriteSize = 20;
+  EXPECT_FALSE(internal::preparePairing(reader, first));
+  shortWritePath.clear();
+  EXPECT_FALSE(Storage.exists(STAGED));
+  ASSERT_TRUE(internal::preparePairing(reader, first));
+  ASSERT_TRUE(Storage.exists(STAGED));
+  EXPECT_FALSE(status().uploadEnrolled);
+  ASSERT_TRUE(internal::preparePairing(reader, retry));
+  EXPECT_STREQ(first.origin, reader.origin);
+  EXPECT_STREQ(first.card, reader.cardId);
+  EXPECT_STREQ(first.consent, retry.consent);
+  EXPECT_STREQ(first.tokenHash, retry.tokenHash);
+  EXPECT_EQ(strlen(first.tokenHash), 64U);
+
+  const auto originalFiles = Storage.files;
+  Storage.files.clear();
+  ASSERT_TRUE(setCaptureEnabled(true));
+  EXPECT_NE(std::string(status().cardId), first.card);
+  EXPECT_FALSE(internal::preparePairing(reader, retry));
+  EXPECT_NE(internal::finishPairing(first, internal::PairingReply::Accepted), PairingResult::Paired);
+  EXPECT_FALSE(Storage.exists(ENROLLMENT));
+
+  Storage.files = originalFiles;
+  enroll(reader, B);
+  const auto manualEnrollment = Storage.files.at(ENROLLMENT);
+  EXPECT_NE(internal::finishPairing(first, internal::PairingReply::Accepted), PairingResult::Paired);
+  EXPECT_EQ(Storage.files.at(ENROLLMENT), manualEnrollment);
+  EXPECT_TRUE(Storage.remove(ENROLLMENT));
+
+  retry = first;
+  retry.tokenHash[0] = first.tokenHash[0] == '0' ? '1' : '0';
+  EXPECT_NE(internal::finishPairing(retry, internal::PairingReply::Accepted), PairingResult::Paired);
+  EXPECT_TRUE(Storage.exists(STAGED));
+
+  EXPECT_EQ(internal::finishPairing(first, internal::PairingReply::Accepted), PairingResult::Paired);
+  EXPECT_FALSE(Storage.exists(STAGED));
+  EXPECT_TRUE(status().uploadEnrolled);
+  EXPECT_EQ(status().pending, 0U);
+  ASSERT_TRUE(appendVisit(visit(20000), BOOK));
+  internal::Record row;
+  internal::Enrollment enrollment;
+  EXPECT_EQ(internal::nextPending(row, enrollment), UploadResult::Uploaded);
+  EXPECT_EQ(row.sequence, 2U);
+  EXPECT_EQ(row.bookId, 0U);
+}
+
+TEST(ReadingStatsJournal, ClearsOnlyTheExactRetiredPairingCandidate) {
+  constexpr char STAGED[] = "/.crosspoint/reading-upload.conf.pair";
+  Storage.files.clear();
+  ASSERT_TRUE(setCaptureEnabled(true));
+  const auto reader = status();
+  internal::PairingRequest first;
+  EXPECT_FALSE(internal::preparePairing(reader, first, [] { return true; }));
+  EXPECT_FALSE(Storage.exists(STAGED));
+  ASSERT_TRUE(internal::preparePairing(reader, first));
+
+  auto other = first;
+  other.consent[0] = first.consent[0] == '0' ? '1' : '0';
+  EXPECT_NE(internal::finishPairing(other, internal::PairingReply::Retired), PairingResult::Retired);
+  EXPECT_TRUE(Storage.exists(STAGED));
+  enroll(reader, B);
+  EXPECT_NE(internal::finishPairing(first, internal::PairingReply::Retired), PairingResult::Retired);
+  EXPECT_TRUE(Storage.exists(STAGED));
+  ASSERT_TRUE(Storage.remove(ENROLLMENT));
+
+  EXPECT_EQ(internal::finishPairing(first, internal::PairingReply::Retired), PairingResult::Retired);
+  EXPECT_FALSE(Storage.exists(STAGED));
+  EXPECT_FALSE(Storage.exists(ENROLLMENT));
+  ASSERT_TRUE(internal::preparePairing(reader, other));
+  EXPECT_NE(std::string(other.consent), first.consent);
+  EXPECT_NE(std::string(other.tokenHash), first.tokenHash);
+  EXPECT_NE(internal::finishPairing(first, internal::PairingReply::Retired), PairingResult::Retired);
+  EXPECT_TRUE(Storage.exists(STAGED));
+}

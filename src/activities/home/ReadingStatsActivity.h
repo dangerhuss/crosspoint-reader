@@ -20,6 +20,7 @@ class ReadingStatsActivity final : public UiTabListActivity {
   enum class Tab { Today, ThisWeek, ThisBook, Setup };
   enum class SummaryState { Loading, Ready, Unavailable };
   enum class SummaryRow { Visits, Credited, Foreground, Short, LowCredit, ZeroTurns, UnknownTime, Coverage, Count };
+  enum class NetworkAction { None, Pair, Upload };
   enum class SetupRow {
     Capture,
     Upload,
@@ -45,7 +46,7 @@ class ReadingStatsActivity final : public UiTabListActivity {
   const char* uploadFeedback = nullptr;
   wifi_mode_t priorWifiMode = WIFI_MODE_NULL;
   bool ownsWifi = false;
-  bool uploadQueued = false;
+  NetworkAction queuedAction = NetworkAction::None;
   char rowValue[28]{};
 
   Tab tabFor(int index) const;
@@ -70,8 +71,8 @@ class ReadingStatsActivity final : public UiTabListActivity {
   bool beginSummary(Tab tab);
   void advanceSummary();
   void toggleCapture();
-  void startUpload();
-  void runUpload();
+  void startNetworkAction();
+  void runNetworkAction();
   void restoreWifi();
   void publishUploadFeedback(const char* feedback);
 };

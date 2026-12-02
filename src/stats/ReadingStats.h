@@ -73,6 +73,11 @@ struct Status {
 
 Status status();
 
+enum class PairingResult { Paired, Retired, Unavailable, Retry, NeedsApproval, Conflict, StorageError, Cancelled };
+
+// Use the Setup status shown before Wi-Fi selection to bind the action to that reader and journal.
+PairingResult pairUpload(const Status& expected, const std::function<bool()>& shouldAbort = {});
+
 enum class UploadResult { Uploaded, NothingPending, NotEnrolled, Offline, Retry, Rejected, StorageError, Cancelled };
 
 // Both modes require an existing Wi-Fi station connection. An opportunity sends

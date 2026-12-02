@@ -24,6 +24,7 @@ namespace {
 using namespace internal;
 
 constexpr char ENDPOINT[] = "https://crusty.dangerhuss.com/reading/v2/visits";
+constexpr char PAIR_ENDPOINT[] = "https://crusty.dangerhuss.com/reading/v2/pair";
 constexpr uint32_t MANUAL_BUDGET_MS = 15000;
 constexpr uint32_t OPPORTUNITY_BUDGET_MS = 5000;
 constexpr uint32_t REQUEST_TIMEOUT_MS = 4500;
@@ -206,6 +207,73 @@ UploadResult upload(const std::function<bool()>& cancel, const uint32_t maxRecor
   return UploadResult::Uploaded;
 }
 }  // namespace
+
+PairingResult pairUpload(const Status& expected, const std::function<bool()>& cancel) {
+  if (WiFi.status() != WL_CONNECTED) return PairingResult::Retry;
+  std::unique_lock<std::mutex> delivery(deliveryLock, std::try_to_lock);
+  if (!delivery.owns_lock()) return PairingResult::Retry;
+  if (readerTunnel::classifyUrl(PAIR_ENDPOINT) != readerTunnel::Transport::READER_TUNNEL) {
+    return PairingResult::Retry;
+  }
+  const uint32_t started = millis();
+  const auto remainingBudget = [&]() -> uint32_t {
+    const uint32_t elapsed = millis() - started;
+    return elapsed < MANUAL_BUDGET_MS ? MANUAL_BUDGET_MS - elapsed : 0;
+  };
+  const auto shouldAbort = [&] {
+    return remainingBudget() == 0 || WiFi.status() != WL_CONNECTED || (cancel && cancel());
+  };
+  if (shouldAbort()) return PairingResult::Cancelled;
+
+  PairingRequest request;
+  const bool prepared = preparePairing(expected, request, shouldAbort);
+  if (shouldAbort()) return PairingResult::Cancelled;
+  if (!prepared) return PairingResult::Unavailable;
+
+  // The three identity fields at the front of the request are the exact expected ACK body.
+  char body[224];
+  const int ackLength =
+      snprintf(body, sizeof(body), "origin=%s\ncard=%s\nconsent=%s\n", request.origin, request.card, request.consent);
+  if (ackLength <= 0 || static_cast<size_t>(ackLength) >= sizeof(body)) return PairingResult::StorageError;
+  const int extra = snprintf(body + ackLength, sizeof(body) - ackLength, "token_sha256=%s\n", request.tokenHash);
+  if (extra <= 0 || static_cast<size_t>(extra) >= sizeof(body) - ackLength) return PairingResult::StorageError;
+
+  WifiPowerSaveGuard powerSave;
+  freeink::SecureHttpClient http;
+  http.setUserAgent("CrossPoint");
+  if (!http.begin(PAIR_ENDPOINT)) return PairingResult::Retry;
+  const auto connectBudget = remainingBudget();
+  if (!connectBudget || shouldAbort()) return PairingResult::Cancelled;
+  http.setTimeout(std::min(REQUEST_TIMEOUT_MS, connectBudget));
+  if (!http.connect(shouldAbort)) return shouldAbort() ? PairingResult::Cancelled : PairingResult::Retry;
+  http.addHeader("Content-Type", "text/plain");
+  addAccessHeaders(http);
+  const auto sendBudget = remainingBudget();
+  if (!sendBudget || shouldAbort()) return PairingResult::Cancelled;
+  http.setTimeout(std::min(REQUEST_TIMEOUT_MS, sendBudget));
+
+  size_t received = 0;
+  const int code = http.sendRequest(
+      "POST", reinterpret_cast<const uint8_t*>(body), ackLength + extra,
+      [&](const uint8_t* data, const size_t size) {
+        const int status = http.getStatus();
+        if (status != 200 && status != 201 && status != 422) return false;
+        if (size > static_cast<size_t>(ackLength) - received || memcmp(data, body + received, size)) return false;
+        received += size;
+        return true;
+      },
+      shouldAbort);
+
+  if (http.aborted()) return PairingResult::Cancelled;
+  if (code == 403) return PairingResult::NeedsApproval;
+  if (code == 409) return PairingResult::Conflict;
+  if ((code != 200 && code != 201 && code != 422) || !http.responseComplete() ||
+      received != static_cast<size_t>(ackLength)) {
+    return PairingResult::Retry;
+  }
+  http.end();
+  return finishPairing(request, code == 422 ? PairingReply::Retired : PairingReply::Accepted);
+}
 
 UploadResult uploadPending(const std::function<bool()>& shouldAbort) {
   return upload(shouldAbort, MANUAL_RECORDS, MANUAL_BUDGET_MS);

@@ -10,6 +10,8 @@ TEST(ProtectedPaths, CredentialStoresAreSensitive) {
   EXPECT_TRUE(isSensitivePath("/.crosspoint/opds.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/koreader.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/reading-upload.conf"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/reading-upload.conf.pair"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/reading-upload.conf.pair.tmp"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/reading-visits.v2"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/reading-state0.v2"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/reading-state1.v2"));
