@@ -28,7 +28,7 @@ constexpr char PAIR_ENDPOINT[] = "https://crusty.dangerhuss.com/reading/v2/pair"
 constexpr uint32_t MANUAL_BUDGET_MS = 15000;
 constexpr uint32_t OPPORTUNITY_BUDGET_MS = 5000;
 constexpr uint32_t REQUEST_TIMEOUT_MS = 4500;
-constexpr uint32_t MANUAL_RECORDS = 4;
+constexpr uint32_t MAX_UPLOAD_RECORDS = 4;
 
 std::mutex deliveryLock;
 
@@ -276,11 +276,13 @@ PairingResult pairUpload(const Status& expected, const std::function<bool()>& ca
 }
 
 UploadResult uploadPending(const std::function<bool()>& shouldAbort) {
-  return upload(shouldAbort, MANUAL_RECORDS, MANUAL_BUDGET_MS);
+  return upload(shouldAbort, MAX_UPLOAD_RECORDS, MANUAL_BUDGET_MS);
 }
 
 void uploadOnlineOpportunity(const std::function<bool()>& shouldAbort) {
   upload(shouldAbort, 1, OPPORTUNITY_BUDGET_MS);
 }
+
+void uploadBeforeSleep() { upload({}, MAX_UPLOAD_RECORDS, OPPORTUNITY_BUDGET_MS); }
 
 }  // namespace readingStats

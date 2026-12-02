@@ -73,6 +73,9 @@ struct Status {
 
 Status status();
 
+// Check whether the active enrollment has a queued visit before starting Wi-Fi.
+bool hasPendingUpload();
+
 enum class PairingResult { Paired, Retired, Unavailable, Retry, NeedsApproval, Conflict, StorageError, Cancelled };
 
 // Use the Setup status shown before Wi-Fi selection to bind the action to that reader and journal.
@@ -80,9 +83,10 @@ PairingResult pairUpload(const Status& expected, const std::function<bool()>& sh
 
 enum class UploadResult { Uploaded, NothingPending, NotEnrolled, Offline, Retry, Rejected, StorageError, Cancelled };
 
-// Both modes require an existing Wi-Fi station connection. An opportunity sends
-// at most one record. Neither mode owns the radio or retries outside this call.
+// All modes use an existing Wi-Fi station connection. Sleep has a short time
+// budget like the clock-sync opportunity, but can send more than one visit.
 UploadResult uploadPending(const std::function<bool()>& shouldAbort = {});
 void uploadOnlineOpportunity(const std::function<bool()>& shouldAbort);
+void uploadBeforeSleep();
 
 }  // namespace readingStats

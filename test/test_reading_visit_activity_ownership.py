@@ -165,7 +165,51 @@ int main() {
 '''
 
 
+def assert_in_order(source, *steps):
+    offset = 0
+    for step in steps:
+        position = source.find(step, offset)
+        assert position >= 0, f"Expected {step!r} after the previous sleep step"
+        offset = position + len(step)
+
+
+def check_sleep_upload_order():
+    main_source = ROOT / "src/main.cpp"
+    assert_in_order(
+        definition(main_source, "void loop()"),
+        "mappedInputManager.powerSleepClick()", "enterDeepSleep();",
+        "millis() - lastActivityTime >= sleepTimeoutMs", "enterDeepSleep(true);",
+    )
+    assert_in_order(
+        definition(main_source, "void enterDeepSleep("),
+        "activityManager.closeReadingVisits(", "deliverSleepPluginEvents(bluetoothStopped);",
+        "activityManager.goToSleep(fromTimeout, bluetoothStopped ? uploadReadingStatsOnSleep : nullptr);",
+        "saveSleepFrameBuffer();", "syncBookOnSleep(bluetoothStopped);",
+    )
+    assert_in_order(
+        definition(main_source, "static void uploadReadingStatsOnSleep()"),
+        "readingStats::hasPendingUpload()", "syncEngine::sleepSyncPending()",
+        "joinWifiForSleep(false, joinTimeoutMs)", "readingStats::uploadBeforeSleep();",
+    )
+    manager = "ActivityManager.cpp"
+    assert_in_order(
+        definition(manager, "void ActivityManager::goToSleep("),
+        "std::make_unique<SleepActivity>(renderer, mappedInput, fromTimeout, beforeSleepScreen)", "loop();",
+    )
+    replacement = definition(manager, "void ActivityManager::loop()").split("} else if (pendingActivity) {", 1)[1]
+    assert_in_order(
+        replacement, "exitActivity(lock);", "stackActivities.pop_back();",
+        "lock.unlock();", "currentActivity->onEnter();",
+    )
+    assert_in_order(
+        definition("boot_sleep/SleepActivity.cpp", "void SleepActivity::onEnter()"),
+        "if (beforeSleepScreen) beforeSleepScreen();", "renderLastScreenSleepScreen();",
+        "renderer.displayBuffer(kSleepClean);",
+    )
+
+
 def main():
+    check_sleep_upload_order()
     manager = "ActivityManager.cpp"
     source = (ACTIVITIES / manager).read_text()
     assert "RenderLock lock;\n      applyReadingVisitTransition();" in source

@@ -644,6 +644,15 @@ bool readSleepSnapshot(SleepSnapshot& out) {
   return true;
 }
 
+bool hasPendingUpload() {
+  std::lock_guard<std::mutex> guard(lock);
+  if (!Storage.exists(ENROLLMENT)) return false;
+  State state;
+  if (loadState(state, false) != LedgerStatus::Ready || state.nextUpload >= state.nextSequence) return false;
+  Enrollment enrollment;
+  return loadEnrollment(state, enrollment, false) && enrollment.consent == state.consent;
+}
+
 Status status() {
   std::lock_guard<std::mutex> guard(lock);
   Status result;

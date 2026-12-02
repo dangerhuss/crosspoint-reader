@@ -176,6 +176,44 @@ TEST(ReadingStatsJournal, BoundsRetentionAndKeepsConsentAndAcknowledgmentsIndepe
   EXPECT_FALSE(readSleepSnapshot(card));
 }
 
+TEST(ReadingStatsJournal, SleepUploadFindsOnlyPendingVisitsFromTheActiveEnrollment) {
+  today = TEST_DAY;
+  Storage.files.clear();
+  ASSERT_TRUE(setCaptureEnabled(true));
+  const auto reader = status();
+  ASSERT_TRUE(appendVisit(visit(1000), BOOK));
+  EXPECT_FALSE(hasPendingUpload());  // Local history alone cannot start Wi-Fi.
+
+  enroll(reader, A);
+  EXPECT_FALSE(hasPendingUpload());
+  ASSERT_TRUE(appendVisit(visit(250), BOOK));  // A short visit with no turns.
+  ASSERT_TRUE(hasPendingUpload());
+
+  internal::Record first;
+  internal::Record retry;
+  internal::Enrollment enrollment;
+  ASSERT_EQ(internal::nextPending(first, enrollment), UploadResult::Uploaded);
+  EXPECT_EQ(first.openMs, 250U);
+  EXPECT_EQ(first.manualForward, 0U);
+  EXPECT_EQ(first.creditedMs, 0U);
+
+  // No response arrived. A later sleep can find the same visit even with capture paused.
+  ASSERT_TRUE(setCaptureEnabled(false));
+  EXPECT_TRUE(hasPendingUpload());
+  ASSERT_EQ(internal::nextPending(retry, enrollment), UploadResult::Uploaded);
+  EXPECT_EQ(retry.id, first.id);
+  EXPECT_EQ(status().pending, 1U);
+
+  enroll(reader, A, B);
+  EXPECT_FALSE(hasPendingUpload());
+  enroll(reader, B);
+  EXPECT_FALSE(hasPendingUpload());
+  enroll(reader, A);
+  EXPECT_TRUE(hasPendingUpload());
+  ASSERT_TRUE(internal::retire(retry, internal::RemoteDisposition::Accepted, today));
+  EXPECT_FALSE(hasPendingUpload());
+}
+
 TEST(ReadingStatsJournal, RepairsOneDamagedHeadAndPreservesCursorOnTransientFailures) {
   today = TEST_DAY;
   Storage.files.clear();

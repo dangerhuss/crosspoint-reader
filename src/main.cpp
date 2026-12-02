@@ -59,7 +59,7 @@
 #include "fontIds.h"
 #include "platform/UsbReaderControl.h"
 #include "platform/UsbSerialJtagHandoff.h"
-#include "stats/ReadingVisit.h"
+#include "stats/ReadingStats.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
 #include "util/PluginEvents.h"
@@ -372,6 +372,7 @@ static bool loadSleepFrameBuffer() {
 
 // Set while a sleep is in progress once its WiFi join has failed.
 static bool sleepJoinFailed = false;
+constexpr uint32_t SLEEP_WIFI_JOIN_TIMEOUT_MS = 10000;
 
 // The saved networks to try at sleep, best first, at most two. One saved
 // network is tried directly. With several, a scan finds which are in range:
@@ -410,12 +411,10 @@ static std::vector<WifiCredential> pickSleepNetworks() {
 }
 
 // Joins a saved network for work done on the way into sleep.
-// Bounded by a 10-second deadline per network, two networks at most, and
-// skipped below 20% battery; every reason
-// for not connecting is logged, because sleep itself never reports a failure.
-static bool joinWifiForSleep(const bool showPopup) {
+// Tries at most two networks. Skips starting Wi-Fi below 20% battery.
+static bool joinWifiForSleep(const bool showPopup, const uint32_t joinTimeoutMs = SLEEP_WIFI_JOIN_TIMEOUT_MS) {
   if (WiFi.status() == WL_CONNECTED) return true;
-  // Plugin delivery and book sync both call this; a failed join is not repeated in the same sleep.
+  // A failed join is shared by all callers for this sleep.
   if (sleepJoinFailed) return false;
   sleepJoinFailed = true;
   // A failed reading is not a low battery: only a known low level skips the join.
@@ -428,6 +427,10 @@ static bool joinWifiForSleep(const bool showPopup) {
   }
   // Sleep can be the first WiFi use since boot or deep-sleep wake.
   WIFI_STORE.loadFromFile();
+  if (!WIFI_STORE.getCredentialCount()) {
+    LOG_INF("SLP", "Sleep WiFi join skipped: no saved network");
+    return false;
+  }
   if (showPopup) GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   WiFi.mode(WIFI_STA);
   const std::vector<WifiCredential> networks = pickSleepNetworks();
@@ -448,8 +451,8 @@ static bool joinWifiForSleep(const bool showPopup) {
     WiFi.disconnect(true, true);
     delay(100);
     WiFi.begin(network.ssid.c_str(), network.password.c_str());
-    const unsigned long joinDeadline = millis() + 10000;
-    while (WiFi.status() != WL_CONNECTED && millis() < joinDeadline) {
+    const unsigned long joinStarted = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - joinStarted < joinTimeoutMs) {
       delay(100);
     }
     if (WiFi.status() == WL_CONNECTED) break;
@@ -511,6 +514,15 @@ static void deliverSleepPluginEvents(const bool allowNetwork) {
     return;
   }
   if (joinWifiForSleep(true)) pluginevents::drain(&renderer);
+}
+
+static void uploadReadingStatsOnSleep() {
+  if (!readingStats::hasPendingUpload()) return;
+  constexpr uint32_t STATS_WIFI_JOIN_TIMEOUT_MS = 5000;
+  // A join failure is shared with native progress sync, which needs its full deadline.
+  const uint32_t joinTimeoutMs =
+      syncEngine::sleepSyncPending() ? SLEEP_WIFI_JOIN_TIMEOUT_MS : STATS_WIFI_JOIN_TIMEOUT_MS;
+  if (joinWifiForSleep(false, joinTimeoutMs)) readingStats::uploadBeforeSleep();
 }
 
 // Sync On Sleep: syncs the book the reader was showing. Runs after the sleep
@@ -588,15 +600,14 @@ void enterDeepSleep(bool fromTimeout = false) {
   activityManager.closeReadingVisits(readingStats::ReadingVisitEnd::Sleep);
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
-  // Light off first: plugin delivery and Sync On Sleep below can hold the device
-  // awake for a long time. SETTINGS.frontlightOn keeps the preference for wake.
+  // Sleep networking can hold the device awake. SETTINGS.frontlightOn keeps the preference for wake.
   Frontlight.setOn(false);
 
   // Sleep may end in a power-off (battery death, latch); persist the clock
   // floor now so a later cold boot resumes from it.
   trustedtime::note();
 
-  // Stop Bluetooth before plugin delivery can start WiFi; a timeout defers delivery.
+  // Stop Bluetooth before any sleep networking starts WiFi.
   deepSleepInProgress = true;
   const bool bluetoothStopped = bleturner::beforeSleep(2000);
   if (!bluetoothStopped) LOG_ERR("SLP", "Bluetooth did not stop; deferring sleep-event delivery");
@@ -613,7 +624,7 @@ void enterDeepSleep(bool fromTimeout = false) {
 
   APP_STATE.saveToFile();
 
-  activityManager.goToSleep(fromTimeout);
+  activityManager.goToSleep(fromTimeout, bluetoothStopped ? uploadReadingStatsOnSleep : nullptr);
 
   if (isQuickResumeSleep) {
     saveSleepFrameBuffer();

@@ -115,7 +115,8 @@ class ActivityManager {
   void goToBrowser();
   void goToPlugins();
   void goToReader(std::string path, bool allowFastInitialRefresh = false);
-  void goToSleep(bool fromTimeout = false);
+  // Runs beforeSleepScreen outside the render lock, after releasing the outgoing screens.
+  void goToSleep(bool fromTimeout, void (*beforeSleepScreen)());
   void goToBoot();
   void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR);
   void goToCrashReport();

@@ -12,8 +12,9 @@ struct SleepSnapshot;
 
 class SleepActivity final : public Activity {
  public:
-  explicit SleepActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool fromTimeout = false)
-      : Activity("Sleep", renderer, mappedInput), fromTimeout(fromTimeout) {}
+  explicit SleepActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool fromTimeout,
+                         void (*beforeSleepScreen)())
+      : Activity("Sleep", renderer, mappedInput), fromTimeout(fromTimeout), beforeSleepScreen(beforeSleepScreen) {}
   void onEnter() override;
 
  private:
@@ -30,7 +31,8 @@ class SleepActivity final : public Activity {
   void renderBlankSleepScreen() const;
   void renderReadingStatsCard(const readingStats::SleepSnapshot& snapshot) const;
 
-  bool fromTimeout = false;
+  const bool fromTimeout;
+  void (*const beforeSleepScreen)();
   // Cover + Transparent: the cover under the overlay, and the same cover while its gray planes are redrawn.
   mutable const Bitmap* overlayCover = nullptr;
   mutable const Bitmap* overlayGrayCover = nullptr;
