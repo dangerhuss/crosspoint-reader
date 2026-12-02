@@ -3,6 +3,7 @@
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
+#include <HalSystem.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
 #include <Memory.h>
@@ -20,12 +21,15 @@
 #include "SdCardFontSystem.h"
 #include "XtcReaderActivity.h"
 #include "activities/RenderLock.h"
+#include "stats/ReadingStats.h"
 #include "sync/ReadingSessionLog.h"
 #include "util/PluginEvents.h"
 
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                                std::string bookPath, const bool allowFastInitialRefresh)
-    : Activity(name, renderer, mappedInput), bookPath(std::move(bookPath)) {
+    : Activity(name, renderer, mappedInput),
+      visitCaptureEnabled(readingStats::captureEnabled()),
+      bookPath(std::move(bookPath)) {
   if (allowFastInitialRefresh) {
     const int refreshFrequency = SETTINGS.getRefreshFrequency();
     pagesUntilFullRefresh = refreshFrequency > 1 ? refreshFrequency : 2;
@@ -101,6 +105,7 @@ void ReaderActivity::rememberBookOnceRendered() {
 }
 
 void ReaderActivity::onExit() {
+  closeReadingVisit(readingStats::ReadingVisitEnd::Exit);
   Activity::onExit();
 
   // The first page can finish rendering after the last reader loop.
@@ -133,6 +138,35 @@ void ReaderActivity::onExit() {
 
   endOfBookOptions.reset();
   endOfBookOptionsReady.store(false, std::memory_order_release);
+}
+
+void ReaderActivity::presentReadingPage(const readingStats::VisitPage position, const int progressBp) {
+  if (!visitCaptureEnabled || activityManager.readingVisitsEnding()) return;
+  const auto now = HalSystem::monotonicTimeUs();
+  const uint16_t progress =
+      progressBp >= 0 && progressBp <= 10000 ? static_cast<uint16_t>(progressBp) : readingStats::UNKNOWN_PROGRESS_BP;
+  readingVisit.present(now, position, progress, readingVisit.active() ? 0 : trustedtime::observedNow());
+}
+
+void ReaderActivity::pauseReadingVisit(const readingStats::ReadingVisitPageEnd reason) {
+  if (!readingVisit.active() || activityManager.readingVisitsEnding()) return;
+  readingVisit.pause(HalSystem::monotonicTimeUs(), reason);
+}
+
+void ReaderActivity::noteReadingNavigation(const readingStats::PageNavigation navigation) {
+  if (readingVisit.active()) readingVisit.navigate(HalSystem::monotonicTimeUs(), navigation);
+}
+
+void ReaderActivity::closeReadingVisit(const readingStats::ReadingVisitEnd reason) {
+  if (!visitCaptureEnabled) return;
+  closeReadingVisit(reason, HalSystem::monotonicTimeUs(), trustedtime::observedNow());
+}
+
+void ReaderActivity::closeReadingVisit(const readingStats::ReadingVisitEnd reason, const uint64_t nowUs,
+                                       const uint64_t utcSeconds) {
+  visitCaptureEnabled = false;
+  readingStats::ReadingVisit visit;
+  if (readingVisit.close(nowUs, utcSeconds, reason, visit)) readingStats::appendVisit(visit, bookPath);
 }
 
 void ReaderActivity::prepareForSleep() { flushReaderSession(); }
@@ -262,6 +296,9 @@ void ReaderActivity::loop() {
 
 void ReaderActivity::render(RenderLock&&) {
   if (isAtEndOfBook()) {
+    if (readingVisit.active() && !activityManager.readingVisitsEnding()) {
+      readingVisit.showBookEnd(HalSystem::monotonicTimeUs());
+    }
     if (!endOfBookOptions) {
       endOfBookOptions = makeUniqueNoThrow<EndOfBookOptions>(renderer);
       if (!endOfBookOptions) LOG_ERR("READER", "OOM: EndOfBookOptions");

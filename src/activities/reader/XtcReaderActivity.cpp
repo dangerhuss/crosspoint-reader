@@ -13,6 +13,7 @@
 #include "ReaderActivity.h"
 #include "ReaderUtils.h"
 #include "XtcReaderChapterSelectionActivity.h"
+#include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -36,10 +37,14 @@ void XtcReaderActivity::openChapterSelection() {
   if (xtc && xtc->hasChapters() && !xtc->getChapters().empty()) {
     startActivityForResult(std::make_unique<XtcReaderChapterSelectionActivity>(renderer, mappedInput, xtc, currentPage),
                            [this](const ActivityResult& result) {
-                             if (!result.isCancelled) {
-                               currentPage = std::get<PageResult>(result.data).page;
-                               requestUpdate();
+                             if (result.isCancelled) return;
+                             RenderLock lock;
+                             const auto targetPage = static_cast<uint32_t>(std::get<PageResult>(result.data).page);
+                             if (currentPage != targetPage) {
+                               noteReadingNavigation(readingStats::PageNavigation::Jump);
+                               currentPage = targetPage;
                              }
+                             requestUpdate();
                            });
   }
 }
@@ -156,6 +161,7 @@ void XtcReaderActivity::renderPage() {
 
   uint8_t* pageBuffer = static_cast<uint8_t*>(malloc(pageBufferSize));
   if (!pageBuffer) {
+    pauseReadingVisit(readingStats::ReadingVisitPageEnd::NonContent);
     LOG_ERR("XTR", "Failed to allocate page buffer (%lu bytes)", pageBufferSize);
     renderer.clearScreen();
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_MEMORY_ERROR), true, EpdFontFamily::BOLD);
@@ -165,6 +171,7 @@ void XtcReaderActivity::renderPage() {
 
   size_t bytesRead = xtc->loadPage(currentPage, pageBuffer, pageBufferSize);
   if (bytesRead == 0) {
+    pauseReadingVisit(readingStats::ReadingVisitPageEnd::NonContent);
     LOG_ERR("XTR", "Failed to load page %lu: bufferSize=%lu bitDepth=%u error=%s", currentPage, pageBufferSize,
             bitDepth, xtc::errorToString(xtc->getLastError()));
     free(pageBuffer);
@@ -258,6 +265,7 @@ void XtcReaderActivity::renderPage() {
 
     LOG_DBG("XTR", "Rendered page %lu/%lu (2-bit grayscale)", currentPage + 1, xtc->getPageCount());
     markPageRendered();
+    presentCurrentReadingPage();
     return;
   } else {
     const size_t srcRowBytes = (pageWidth + 7) / 8;
@@ -289,30 +297,38 @@ void XtcReaderActivity::renderPage() {
 
   LOG_DBG("XTR", "Rendered page %lu/%lu (%u-bit)", currentPage + 1, xtc->getPageCount(), bitDepth);
   markPageRendered();
+  presentCurrentReadingPage();
 }
 
-bool XtcReaderActivity::pageTurn(bool isForward) {
+void XtcReaderActivity::presentCurrentReadingPage() {
+  if (!hasReadingVisitCapture()) return;
+  const uint32_t count = xtc->getPageCount();
+  const int progressBp = count > 0 ? static_cast<int>((static_cast<uint64_t>(currentPage) + 1) * 10000 / count) : -1;
+  presentReadingPage({0, currentPage}, progressBp);
+}
+
+bool XtcReaderActivity::pageTurn(const bool isForward, const readingStats::PageNavigation navigation) {
+  RenderLock lock;
   if (!xtc) return false;
-  if (isForward) {
-    if (currentPage < xtc->getPageCount()) {
-      currentPage++;
-      return true;
-    }
+  if (isForward && currentPage < xtc->getPageCount()) {
+    currentPage++;
+  } else if (!isForward && currentPage > 0) {
+    currentPage--;
   } else {
-    if (currentPage > 0) {
-      currentPage--;
-      return true;
-    }
+    return false;
   }
-  return false;
+  noteReadingNavigation(navigation);
+  return true;
 }
 
 bool XtcReaderActivity::skipPages(int amount) {
+  RenderLock lock;
   if (!xtc) return false;
   int newPage = static_cast<int>(currentPage) + amount;
   if (newPage < 0) newPage = 0;
   if (newPage > static_cast<int>(xtc->getPageCount())) newPage = static_cast<int>(xtc->getPageCount());
   if (newPage != static_cast<int>(currentPage)) {
+    noteReadingNavigation(readingStats::PageNavigation::Jump);
     currentPage = static_cast<uint32_t>(newPage);
     return true;
   }

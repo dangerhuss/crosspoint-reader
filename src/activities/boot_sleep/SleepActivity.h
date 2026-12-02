@@ -6,6 +6,10 @@
 class Bitmap;
 class HalFile;
 
+namespace readingStats {
+struct SleepSnapshot;
+}
+
 class SleepActivity final : public Activity {
  public:
   explicit SleepActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool fromTimeout = false)
@@ -24,6 +28,7 @@ class SleepActivity final : public Activity {
   void renderLastScreenSleepScreen() const;
   void renderTransparentCustomSleepScreen() const;
   void renderBlankSleepScreen() const;
+  void renderReadingStatsCard(const readingStats::SleepSnapshot& snapshot) const;
 
   bool fromTimeout = false;
   // Cover + Transparent: the cover under the overlay, and the same cover while its gray planes are redrawn.

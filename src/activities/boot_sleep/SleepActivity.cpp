@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <limits>
@@ -31,6 +32,7 @@
 #include "fontIds.h"
 #include "images/Logo120.h"
 #include "images/MoonIcon.h"
+#include "stats/ReadingStats.h"
 
 namespace {
 // Metalio: B/W sleep images use the full 0xF7 waveform instead of HALF (two
@@ -699,6 +701,8 @@ void SleepActivity::onEnter() {
     return renderLastScreenSleepScreen();
   }
 
+  readingStats::SleepSnapshot stats;
+  const bool showStats = SETTINGS.readingStatsSleepCard && readingStats::readSleepSnapshot(stats);
   const bool frameWasInverted = display.isInverted();
 
   // The remaining sleep screens draw fresh content in normal polarity. This
@@ -708,8 +712,8 @@ void SleepActivity::onEnter() {
   display.setInverted(false);
 
   const uint8_t sleepScreen = SETTINGS.sleepScreen;
-  if (sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::TRANSPARENT_CUSTOM ||
-      sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::COVER_TRANSPARENT) {
+  if (!showStats && (sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::TRANSPARENT_CUSTOM ||
+                     sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::COVER_TRANSPARENT)) {
     // Transparent mode retains the current framebuffer. Materialize any
     // output-level inversion first so the retained content keeps its visible
     // polarity after the display driver returns to normal.
@@ -739,12 +743,14 @@ void SleepActivity::onEnter() {
 
   // Every mode below replaces the whole screen. One clean straight to the new
   // image leaves the old screen visible, so clean to white first (BLANK is that clean).
-  if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::BLANK) {
+  if (showStats || sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::BLANK) {
     renderer.clearScreen();
     renderer.displayBuffer(kSleepClean);
   }
 
-  switch (SETTINGS.sleepScreen) {
+  if (showStats) return renderReadingStatsCard(stats);
+
+  switch (sleepScreen) {
     case (CrossPointSettings::SLEEP_SCREEN_MODE::BLANK):
       return renderBlankSleepScreen();
     case (CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM):
@@ -760,6 +766,45 @@ void SleepActivity::onEnter() {
     default:
       return renderDefaultSleepScreen();
   }
+}
+
+void SleepActivity::renderReadingStatsCard(const readingStats::SleepSnapshot& snapshot) const {
+  const Rect safe = UITheme::getInstance().getContentArea(renderer);
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int titleHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  const int rowHeight = renderer.getLineHeight(UI_10_FONT_ID);
+  const int gap = metrics.verticalSpacing;
+  const int cardHeight = titleHeight + 4 * rowHeight + 4 * gap;
+  int y = safe.y + (safe.height - cardHeight) / 2;
+
+  renderer.clearScreen();
+  renderer.drawCenteredText(UI_12_FONT_ID, y, tr(STR_READING_STATS), true, EpdFontFamily::BOLD);
+  y += titleHeight + gap;
+  renderer.drawCenteredText(UI_10_FONT_ID, y, snapshot.date);
+
+  const auto drawRow = [&](const char* label, const char* value) {
+    y += rowHeight + gap;
+    const int labelWidth = renderer.getTextWidth(UI_10_FONT_ID, label);
+    const int width = labelWidth + gap + renderer.getTextWidth(UI_10_FONT_ID, value);
+    const int x = safe.x + (safe.width - width) / 2;
+    renderer.drawText(UI_10_FONT_ID, x, y, label);
+    renderer.drawText(UI_10_FONT_ID, x + labelWidth + gap, y, value);
+  };
+
+  char value[24];
+  const auto tenths = snapshot.creditedMs / 6000;
+  if (snapshot.creditedMs && tenths == 0) {
+    drawRow(tr(STR_STATS_CREDITED_MINUTES), tr(STR_STATS_SUBMINUTE));
+  } else {
+    snprintf(value, sizeof(value), "%llu.%llu", static_cast<unsigned long long>(tenths / 10),
+             static_cast<unsigned long long>(tenths % 10));
+    drawRow(tr(STR_STATS_CREDITED_MINUTES), value);
+  }
+  snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(snapshot.visits));
+  drawRow(tr(STR_STATS_VISITS), value);
+  snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(snapshot.shortVisits));
+  drawRow(tr(STR_STATS_SHORT), value);
+  renderer.displayBuffer(kSleepClean);
 }
 
 bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {

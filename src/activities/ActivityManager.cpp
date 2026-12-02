@@ -6,7 +6,9 @@
 #include <FsHelpers.h>
 #include <HalDisplay.h>
 #include <HalPowerManager.h>
+#include <HalSystem.h>
 #include <Memory.h>
+#include <TrustedTime.h>
 #include <VectorFontSupport.h>
 
 #include <algorithm>
@@ -223,6 +225,7 @@ void ActivityManager::loop() {
     } else if (pendingActivity) {
       // Current activity has requested a new activity to be launched
       RenderLock lock;
+      applyReadingVisitTransition();
 
       if (pendingAction == PendingAction::Replace || pendingAction == PendingAction::ReplaceForSleep) {
         // Destroy the current activity
@@ -495,6 +498,55 @@ ScreenshotInfo ActivityManager::getScreenshotInfo() const {
     return currentActivity->getScreenshotInfo();
   }
   return {};
+}
+
+void ActivityManager::applyReadingVisitTransition() {
+  auto* foreground = currentActivity ? currentActivity->readingVisitOwner() : nullptr;
+  if (pendingAction == PendingAction::Push) {
+    if (foreground) foreground->pauseReadingVisit(readingStats::ReadingVisitPageEnd::Overlay);
+    return;
+  }
+
+  // The sleep request already closed visits at its acceptance time.
+  if (pendingAction != PendingAction::Replace || !pendingActivity) return;
+  const auto* nextReader = pendingActivity->readingVisitOwner();
+  if (!nextReader) return;  // Ordinary teardown closes visits as exits.
+
+  const auto close = [nextReader](ReaderActivity* reader) {
+    if (!reader) return;
+    const auto reason = reader->bookPath == nextReader->bookPath ? readingStats::ReadingVisitEnd::Restart
+                                                                 : readingStats::ReadingVisitEnd::BookSwitch;
+    reader->closeReadingVisit(reason);
+  };
+  close(foreground);
+  for (const auto& activity : stackActivities) close(activity->readingVisitOwner());
+}
+
+void ActivityManager::closeReadingVisits(const readingStats::ReadingVisitEnd reason) {
+  if (endingReadingVisits.exchange(true, std::memory_order_acq_rel)) return;
+  if ((!currentActivity || !currentActivity->readingVisitOwner()) &&
+      std::none_of(stackActivities.begin(), stackActivities.end(),
+                   [](const auto& activity) { return activity->readingVisitOwner() != nullptr; })) {
+    return;
+  }
+  // Capture the accepted request time before waiting for a refresh or starting radio teardown.
+  const auto nowUs = HalSystem::monotonicTimeUs();
+  const auto utcSeconds = trustedtime::observedNow();
+  const auto close = [this, reason, nowUs, utcSeconds] {
+    const auto closeReader = [reason, nowUs, utcSeconds](ReaderActivity* reader) {
+      if (reader) reader->closeReadingVisit(reason, nowUs, utcSeconds);
+    };
+    if (currentActivity) closeReader(currentActivity->readingVisitOwner());
+    for (const auto& activity : stackActivities) closeReader(activity->readingVisitOwner());
+  };
+
+  // Some network activity exit callbacks restart while already holding the render mutex.
+  if (xSemaphoreGetMutexHolder(renderingMutex) == xTaskGetCurrentTaskHandle()) {
+    close();
+    return;
+  }
+  RenderLock lock;
+  close();
 }
 
 void ActivityManager::prepareForSleep() {

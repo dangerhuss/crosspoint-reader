@@ -21,6 +21,7 @@ class ClockSyncActivity final : public Activity {
   State state = SYNCING;
   char syncedTime[16] = {0};
   bool shouldTearDownWifiOnExit = false;
+  bool offerStatsUpload = false;
 
   void runSync();
   void launchWifiSelection();

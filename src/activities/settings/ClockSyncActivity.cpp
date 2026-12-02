@@ -2,6 +2,7 @@
 
 #include <GfxRenderer.h>
 #include <HalClock.h>
+#include <HalGPIO.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <WiFi.h>
@@ -14,10 +15,12 @@
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "stats/ReadingStats.h"
 
 void ClockSyncActivity::onEnter() {
   Activity::onEnter();
   state = SYNCING;
+  offerStatsUpload = false;
   syncedTime[0] = '\0';
 
   if (WiFi.status() == WL_CONNECTED) {
@@ -81,7 +84,8 @@ void ClockSyncActivity::runSync() {
     snprintf(syncedTime, sizeof(syncedTime), "%s", buf);
   }
   state = SUCCESS;
-  requestUpdate();
+  offerStatsUpload = true;
+  requestUpdateAndWait();
 }
 
 void ClockSyncActivity::loop() {
@@ -97,6 +101,12 @@ void ClockSyncActivity::loop() {
   int y = 0;
   if (mappedInput.wasPressed(MappedInputManager::Button::Back) || mappedInput.wasScreenTapped(x, y)) {
     finish();
+    return;
+  }
+  if (offerStatsUpload) {
+    offerStatsUpload = false;
+    // The selected clock operation has finished and its confirmation is visible.
+    readingStats::uploadOnlineOpportunity([] { return gpio.rawInputActive(); });
   }
 }
 

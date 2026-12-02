@@ -12,8 +12,9 @@
 // match, so the stores' temp/backup siblings are covered too.
 namespace protectedpaths {
 
-inline constexpr const char* SENSITIVE_FILES[] = {"/.crosspoint/wifi.json", "/.crosspoint/opds.json",
-                                                  "/.crosspoint/koreader.json"};
+inline constexpr const char* SENSITIVE_FILES[] = {"/.crosspoint/wifi.json",         "/.crosspoint/opds.json",
+                                                  "/.crosspoint/koreader.json",     "/.crosspoint/reading-upload.conf",
+                                                  "/.crosspoint/reading-visits.v2", "/.crosspoint/reading-state"};
 
 // SdFat also opens a name by its generated 8.3 alias (".crosspoint" is
 // CROSSP~1), which no spelling check can map back to the long name.

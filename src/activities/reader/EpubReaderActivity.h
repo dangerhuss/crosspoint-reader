@@ -265,6 +265,7 @@ class EpubReaderActivity final : public ReaderActivity {
   std::string getBookThumbBmpPath() const override { return epub ? epub->getThumbBmpPath() : ""; }
   int getProgressBasisPoints() const override;
   void renderBook() override;
+  void presentCurrentReadingPage();
   void onEndOfBookRendered() override;
 
  public:
@@ -277,7 +278,8 @@ class EpubReaderActivity final : public ReaderActivity {
   void prepareForSleep() override;
   void render(RenderLock&& lock) override;
 
-  bool pageTurn(bool isForward) override;
+  bool pageTurn(bool isForward,
+                readingStats::PageNavigation navigation = readingStats::PageNavigation::Manual) override;
   bool skipPages(int amount) override;
   bool remoteShortcut(bool readerMenu) override;
   bool isAtEndOfBook() const override;

@@ -5,6 +5,7 @@
 #include <Preferences.h>
 #include <esp_sntp.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -35,6 +36,7 @@ constexpr const char* PREFS_KEY = "floor";
 // reports earlier, so a backward clock step (a bad SNTP answer, a manual set)
 // cannot reopen an expired loan. Updated from the SNTP callback's lwIP task as
 // well as the main task; 64-bit atomics are not lock-free on the C3.
+std::atomic<bool> wallClockObserved{false};
 int64_t ramFloor = 0;
 portMUX_TYPE ramFloorLock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -63,7 +65,10 @@ void writeFloor(const int64_t value) {
 }
 
 // SNTP sync callback (lwIP task context; Preferences/NVS is mutex-guarded).
-void onTimeSynced(struct timeval*) { note(); }
+void onTimeSynced(struct timeval*) {
+  wallClockObserved = hasUsableWallClock();
+  note();
+}
 
 void configureSntp() {
   // SNTP uses UTC epochs regardless of the display timezone. Copy TZ before
@@ -86,6 +91,7 @@ void init() {
     // forward across power cycles instead of restarting at epoch 0.
     timeval tv = {static_cast<time_t>(floor), 0};
     settimeofday(&tv, nullptr);
+    wallClockObserved = false;
     LOG_DBG("TIME", "Clock restored to persisted floor");
   }
 }
@@ -114,7 +120,7 @@ void adopt(const int64_t epoch) {
   if (candidate < raiseFloor(0)) return;  // never rewind below a time we already trust
   raiseFloor(candidate);
   timeval tv = {static_cast<time_t>(candidate), 0};
-  settimeofday(&tv, nullptr);
+  if (settimeofday(&tv, nullptr) == 0 && epoch >= stored) wallClockObserved = true;
   if (candidate - readFloor() >= MIN_ADVANCE_SECS) writeFloor(candidate);
 }
 
@@ -131,13 +137,21 @@ bool syncNow(const uint32_t timeoutMs) {
     delay(100);
   }
   const bool synced = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
-  if (synced) note();
+  if (synced) onTimeSynced(nullptr);
   return synced;
 }
 
 bool hasUsableWallClock() {
   const int64_t now = static_cast<int64_t>(time(nullptr));
   return now >= MIN_VALID_EPOCH && now <= MAX_VALID_EPOCH;
+}
+
+void confirmRetainedWallClock() { wallClockObserved = hasUsableWallClock(); }
+
+uint64_t observedNow() {
+  if (!wallClockObserved) return 0;
+  const int64_t now = static_cast<int64_t>(time(nullptr));
+  return now >= MIN_VALID_EPOCH && now <= MAX_VALID_EPOCH ? static_cast<uint64_t>(now) : 0;
 }
 
 int64_t trustedNow() {

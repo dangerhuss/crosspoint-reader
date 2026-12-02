@@ -59,6 +59,7 @@
 #include "fontIds.h"
 #include "platform/UsbReaderControl.h"
 #include "platform/UsbSerialJtagHandoff.h"
+#include "stats/ReadingVisit.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
 #include "util/PluginEvents.h"
@@ -124,6 +125,9 @@ EpdFont ui12RegularFont(&ubuntu_12_regular);
 EpdFont ui12BoldFont(&ubuntu_12_bold);
 EpdFontFamily ui12FontFamily(12, &ui12RegularFont, &ui12BoldFont);
 
+// UTC quality across deep sleep must travel with the retained wall clock.
+static RTC_DATA_ATTR bool observedClockBeforeSleep = false;
+
 // Definitions for SilentRestart.h. RTC_NOINIT survives ESP.restart() but not power loss.
 RTC_NOINIT_ATTR uint32_t silentRebootMagic;
 RTC_NOINIT_ATTR uint32_t silentRebootTarget;
@@ -183,6 +187,7 @@ static void armSilentReboot(const uint32_t target) {
 // running in that case.
 static void silentRestartTo(const uint32_t target, const char* targetName) {
   if (deepSleepInProgress) return;  // sleeping supersedes the heap-defrag reboot
+  activityManager.closeReadingVisits(readingStats::ReadingVisitEnd::Restart);
   armSilentReboot(target);
   LOG_DBG("MAIN", "Silent restart (target=%s)", targetName);
   // E-ink retains the previous frame until the target's first paint lands
@@ -209,6 +214,7 @@ void silentRestartToJoinNetwork() {
   // this runs on the way *in*, unlike the exit-time silentRestart()).
   if (BoardConfig::hasTouch()) return;
 #endif
+  activityManager.closeReadingVisits(readingStats::ReadingVisitEnd::Restart);
   armSilentReboot(SILENT_REBOOT_TARGET_JOIN_NETWORK);
   LOG_DBG("MAIN", "Silent restart (target=join-network)");
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
@@ -218,6 +224,7 @@ void silentRestartToJoinNetwork() {
 
 void restartToHomeAfterStorageHandoff() {
   if (deepSleepInProgress) return;  // sleeping supersedes the storage handoff reboot
+  activityManager.closeReadingVisits(readingStats::ReadingVisitEnd::Restart);
   armSilentReboot(SILENT_REBOOT_TARGET_HOME);
   LOG_DBG("MAIN", "Restart after storage handoff (target=home)");
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
@@ -578,6 +585,7 @@ static bool holdSleepWhileUsbPowered() {
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
+  activityManager.closeReadingVisits(readingStats::ReadingVisitEnd::Sleep);
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
   // Light off first: plugin delivery and Sync On Sleep below can hold the device
@@ -632,6 +640,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   halTiltSensor.deepSleep();
   display.deepSleep();
   Storage.prepareForDeepSleep();
+  observedClockBeforeSleep = trustedtime::observedNow() != 0;
   LOG_DBG("MAIN", "Entering deep sleep");
 
   powerManager.startDeepSleep(gpio, wakeOnHeldButton);
@@ -809,6 +818,8 @@ void setup() {
   // only real clock across power-off, and time() is what plugin event
   // timestamps, TLS and file dates read. Placed before trustedtime::init(),
   // whose floor restore vetoes a lagging RTC and restores the floor instead.
+  if (HalSystem::isDeepSleepWake() && observedClockBeforeSleep) trustedtime::confirmRetainedWallClock();
+  observedClockBeforeSleep = false;
   struct tm rtcLocal;
   if (halClock.localTime(rtcLocal)) {
     // localTime() renders the RTC's UTC epoch under the TZ rule applied above,

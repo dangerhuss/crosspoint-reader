@@ -20,4 +20,6 @@ void clearPanic();
 
 std::string getPanicInfo(bool full = false);
 bool isRebootFromPanic();
+bool isDeepSleepWake();
+uint64_t monotonicTimeUs();
 }  // namespace HalSystem

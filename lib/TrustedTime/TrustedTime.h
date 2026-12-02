@@ -47,6 +47,12 @@ bool syncNow(uint32_t timeoutMs);
 // True when the actual system clock is set to a plausible date for TLS.
 bool hasUsableWallClock();
 
+// Mark a hardware-backed wall clock retained across verified deep sleep. Call before init().
+void confirmRetainedWallClock();
+
+// Wall-clock UTC from RTC, SNTP or verified retention. A restored floor is not a date anchor.
+uint64_t observedNow();
+
 // Epoch seconds when the clock is trustworthy (a plausible present-day
 // value, restored or synced), else 0. Never earlier than a time already seen
 // this boot or restored from the floor, so a backward clock step cannot undo

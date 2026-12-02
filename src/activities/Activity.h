@@ -13,6 +13,8 @@
 #include "RenderLock.h"
 #include "util/ScreenshotInfo.h"
 
+class ReaderActivity;
+
 class Activity {
   friend class ActivityManager;
 
@@ -48,7 +50,10 @@ class Activity {
   // Exclusive storage activities suspend global controls and normal activity
   // transitions so no filesystem code races a raw SD-card owner.
   virtual bool requiresExclusiveStorageLoop() const { return false; }
+  // Reader context includes overlays that retain the book for Quick Resume.
   virtual bool isReaderActivity() const { return false; }
+  // Only the book reader owns a visit and its confirmed content.
+  virtual ReaderActivity* readingVisitOwner() { return nullptr; }
   virtual bool acceptsRemoteInput() const { return false; }
   // Returns true when the activity schedules its own forced refresh.
   virtual bool handleForcedRefresh() { return false; }

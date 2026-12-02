@@ -8,11 +8,22 @@
 #include "EndOfBookOptions.h"
 #include "ReaderSession.h"
 #include "activities/Activity.h"
+#include "stats/ReadingVisitTracker.h"
 
 class ReaderActivity : public Activity {
   friend class ActivityManager;  // turns pages for a Bluetooth remote (ActivityManager::remoteTurn)
 
+  // All visit mutations run under RenderLock. Capture is selected when opening the reader.
+  bool visitCaptureEnabled = false;
+  readingStats::ReadingVisitTracker readingVisit;
+  void closeReadingVisit(readingStats::ReadingVisitEnd reason, uint64_t nowUs, uint64_t utcSeconds);
+
  protected:
+  bool hasReadingVisitCapture() const { return visitCaptureEnabled; }
+  void presentReadingPage(readingStats::VisitPage position, int progressBp);
+  void pauseReadingVisit(readingStats::ReadingVisitPageEnd reason);
+  void noteReadingNavigation(readingStats::PageNavigation navigation);
+  void closeReadingVisit(readingStats::ReadingVisitEnd reason);
   std::string bookPath;
   int pagesUntilFullRefresh = 0;
   bool forcedRefreshPending = false;
@@ -48,7 +59,8 @@ class ReaderActivity : public Activity {
   virtual int getProgressBasisPoints() const { return getProgressPercent() * 100; }
 
   virtual bool handleFormatInput() { return false; }
-  virtual bool pageTurn(bool isForward) = 0;
+  virtual bool pageTurn(bool isForward,
+                        readingStats::PageNavigation navigation = readingStats::PageNavigation::Manual) = 0;
   virtual bool skipPages(int amount) { return pageTurn(amount > 0); }
   // A Bluetooth remote asks for the reader menu (true) or a new clipping (false).
   virtual bool remoteShortcut(bool /*readerMenu*/) { return false; }
@@ -84,6 +96,7 @@ class ReaderActivity : public Activity {
   void render(RenderLock&& lock) override;
 
   bool isReaderActivity() const final { return true; }
+  ReaderActivity* readingVisitOwner() final { return this; }
   bool acceptsRemoteInput() const final { return pageRendered.load(std::memory_order_acquire); }
   bool handleForcedRefresh() final;
 };

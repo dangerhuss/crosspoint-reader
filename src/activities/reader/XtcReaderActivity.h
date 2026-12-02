@@ -19,6 +19,7 @@ class XtcReaderActivity final : public ReaderActivity {
   };
 
   void renderPage();
+  void presentCurrentReadingPage();
   void openChapterSelection();
   void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position) const;
   StatusBarInfo getStatusBarInfo() const;
@@ -39,7 +40,7 @@ class XtcReaderActivity final : public ReaderActivity {
       : ReaderActivity("XtcReader", renderer, mappedInput, std::move(bookPath), allowFastInitialRefresh) {}
   ~XtcReaderActivity() override = default;
 
-  bool pageTurn(bool isForward) override;
+  bool pageTurn(bool isForward, readingStats::PageNavigation navigation) override;
   bool skipPages(int amount) override;
   bool isAtEndOfBook() const override;
   void onReturnFromEndOfBook() override;

@@ -1,6 +1,7 @@
 #include "HalSystem.h"
 
 #include <BoardConfig.h>
+#include <esp_timer.h>
 
 #include <string>
 
@@ -213,6 +214,10 @@ std::string getPanicInfo(bool full) {
     return info;
   }
 }
+
+uint64_t monotonicTimeUs() { return static_cast<uint64_t>(esp_timer_get_time()); }
+
+bool isDeepSleepWake() { return esp_reset_reason() == ESP_RST_DEEPSLEEP; }
 
 bool isRebootFromPanic() {
   const auto resetReason = esp_reset_reason();

@@ -35,6 +35,7 @@ Welcome to the **CrossPoint** firmware. This guide outlines the hardware control
       - [Cover settings](#cover-settings)
       - [Custom images](#custom-images)
     - [3.8 Custom Fonts (SD Card)](#38-custom-fonts-sd-card)
+    - [3.9 Reading Statistics](#39-reading-statistics)
   - [4. Reading Mode](#4-reading-mode)
     - [Page Turning](#page-turning)
     - [Chapter Navigation](#chapter-navigation)
@@ -107,7 +108,7 @@ Upon turning the device on for the first time, you will be placed on the **[Home
 
 ### 3.1 Home Screen
 
-The Home screen is the main entry point to the firmware. From here you can navigate to **[Reading Mode](#4-reading-mode)** with the most recently read book, **[Browse Files](#33-browse-files-screen)**, the **[Library](#34-library-screen)**, **[File Transfer](#35-file-transfer-screen)**, or **[Settings](#36-settings)**.
+The Home screen is the main entry point to the firmware. From here you can navigate to **[Reading Mode](#4-reading-mode)** with the most recently read book, **[Browse Files](#33-browse-files-screen)**, the **[Library](#34-library-screen)**, **[File Transfer](#35-file-transfer-screen)**, **[Reading Statistics](#39-reading-statistics)**, or **[Settings](#36-settings)**.
 
 When saved reading progress is available, Lyra shows the percentage and a progress bar below the book title and author.
 
@@ -555,6 +556,8 @@ The **Sleep Screen** setting controls what is displayed when the device goes to 
 | **Cover + Transparent** | The **Transparent** overlay drawn over the cover of the last opened book, from any screen. Falls back to **Transparent** behavior if there is no book cover, and to the plain cover if no valid overlay image is found. |
 | **None**           | A blank screen.                                                                                                              |
 
+Turn on **Reading Statistics Sleep Card** under **Settings → Display** to show a dated local summary of credited minutes, visits, and short visits. The card starts off. It uses the summary already on the SD card for the current date and time zone, and displays aggregate counts without book titles. Quick Resume and Quick Resume on Timeout take precedence. Your selected sleep screen, wallpaper, and cover settings are used when the card is off or today's summary is unavailable.
+
 #### Cover settings
 
 When using **Custom**, **Cover**, **Cover + Custom** or **Cover + Transparent**, two additional settings apply:
@@ -611,6 +614,26 @@ Once installed, custom fonts appear in **Settings → Reader → Font Family** a
 If the reader shows **Damaged font file**, a `.cpfont` file on the SD card is broken (for example, from an interrupted copy). The affected characters are drawn blank. Delete the font family's folder and install it again.
 
 See [docs/sd-card-fonts.md](./docs/sd-card-fonts.md) for full installation details and SD card folder structure.
+
+### 3.9 Reading Statistics
+
+Open **Reading Statistics** from Home. Under **Setup**, turn on **Local capture** to begin recording EPUB, XTC, plain-text (`.txt`), and Markdown (`.md`) reading on this reader's SD card. The EPUB reader converts text and Markdown for display as you read. Local capture starts off and works offline. A visit is saved when it closes, for example when you leave a book or put the reader to sleep. A power cut before that save can leave a gap.
+
+On button readers, use the navigation buttons to move between the tab bar and rows. Press Confirm on the tab bar to switch tabs or on a Setup control to activate it. On touch readers, tap the tab or control. Back returns to Home.
+
+- **Today** and **This Week** group visits by their start in the reader's time zone. The week begins Monday. Visits with unknown start times are counted in **Time unknown** and cannot be assigned to those periods.
+- **This Book** shows retained visits linked to the most recently read book still on the SD card. Moving or renaming its file can change that local link.
+- **Visible page time** measures time that book content was on the awake display, including the final page before leaving or sleeping. **Credited time** is the visible dwell ending in a successful forward turn.
+- **Short visits** last less than 10 seconds from the first visible page to visit end. **Low-credit visits** have less than 10 seconds of credited time, including zero. **Zero-turn visits** have no ordinary forward or backward turns and can include jumps. A single visit can count in all three groups.
+- The SD journal retains the latest 1,024 closed visits. Older visits expire locally as the journal fills, including any older pending upload. **Setup** shows known loss, locally expired visits, and private upload status. The optional [sleep card](#37-sleep-screen) uses the dated local summary.
+
+#### Private upload
+
+Pair the reader and SD journal with the private collector using the **Reader installation** and **Journal ID** shown in **Setup**. This requires a collector-issued enrollment file at `/.crosspoint/reading-upload.conf` on the SD card. Visits recorded before enrollment stay local. Visits from an earlier enrollment or permanently rejected by the collector are held from upload and stay in local statistics until local retention expires. Turning **Local capture** off stops new visits. To stop pending uploads too, remove the enrollment file from the SD card or revoke that enrollment at the collector.
+
+**Upload pending visits** sends up to four visits per selection and can offer Wi-Fi selection. **Pending upload** shows how much remains. A successful **Sync Clock Now** can also send one pending visit over its existing Wi-Fi connection. Reading and sleeping do not start a statistics upload. Press a physical control to request cancellation during upload. Cancellation is best effort and may wait for a synchronous DNS lookup or TCP connection.
+
+Visits go to the Crusty HTTPS collector using the enrollment's own credential. When the **Sync Server URL** is on the same HTTPS origin, the reader can reuse its configured Cloudflare Access client ID and secret for that gateway. KOSync account credentials and progress identity stay with KOSync. The visit payload covers timing, turns, progress, and capture status. Optional book linkage sends an edition ID from a `.reading-id` file alongside the book when the enrollment enables linkage. Book paths, titles, text, and highlights stay on the reader.
 
 ---
 
