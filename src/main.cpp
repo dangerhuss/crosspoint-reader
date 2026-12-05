@@ -624,7 +624,8 @@ void enterDeepSleep(bool fromTimeout = false) {
 
   APP_STATE.saveToFile();
 
-  activityManager.goToSleep(fromTimeout, bluetoothStopped ? uploadReadingStatsOnSleep : nullptr);
+  // Defer reading-statistics uploads on power-button sleep so Wi-Fi cannot delay the sleep screen.
+  activityManager.goToSleep(fromTimeout, fromTimeout && bluetoothStopped ? uploadReadingStatsOnSleep : nullptr);
 
   if (isQuickResumeSleep) {
     saveSleepFrameBuffer();
