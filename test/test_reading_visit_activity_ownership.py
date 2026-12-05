@@ -175,15 +175,19 @@ def assert_in_order(source, *steps):
 
 def check_sleep_upload_order():
     main_source = ROOT / "src/main.cpp"
+    loop = definition(main_source, "void loop()")
     assert_in_order(
-        definition(main_source, "void loop()"),
-        "mappedInputManager.powerSleepClick()", "enterDeepSleep();",
+        loop,
+        "mappedInputManager.powerSleepClick()) {\n    enterDeepSleep();",
         "millis() - lastActivityTime >= sleepTimeoutMs", "enterDeepSleep(true);",
+        "millis() >= allowSleepAt && mappedInputManager.powerSleepRequested()", "enterDeepSleep();",
+        "loopStartTime >= allowSleepAt && mappedInputManager.wasPowerSingleClick()) {\n    enterDeepSleep();",
     )
     assert_in_order(
-        definition(main_source, "void enterDeepSleep("),
+        definition(main_source, "void enterDeepSleep(bool fromTimeout = false)"),
         "activityManager.closeReadingVisits(", "deliverSleepPluginEvents(bluetoothStopped);",
-        "activityManager.goToSleep(fromTimeout, bluetoothStopped ? uploadReadingStatsOnSleep : nullptr);",
+        "activityManager.goToSleep(fromTimeout, "
+        "fromTimeout && bluetoothStopped ? uploadReadingStatsOnSleep : nullptr);",
         "saveSleepFrameBuffer();", "syncBookOnSleep(bluetoothStopped);",
     )
     assert_in_order(
